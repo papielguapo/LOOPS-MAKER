@@ -10,7 +10,42 @@ using Ptr = std::shared_ptr<Buf>;
 String loopKey(const Buf &);
 int tuneOffset(String, int);
 String shiftedName(String, int);
+// Stable IDs in sessions and presets. 1..18 lengthen one bar, 19..54
+// place one extra copy. Enumerate the multiset to avoid duplicate choices.
+struct FourBars {
+  int extra = 0;
+  bool repeat = false;
+  std::array<int, 4> order{};
+  int count() const { return repeat ? 4 : 3; }
+  int width(int i) const { return !repeat && order[i] == extra ? 2 : 1; }
+  String label() const {
+    String t;
+    for (int i = 0; i < count(); ++i) {
+      if (i)
+        t += "  ";
+      t += String::charToString(juce_wchar('A' + order[i]));
+      if (width(i) == 2)
+        t += String::fromUTF8("×2");
+    }
+    return t;
+  }
+};
+FourBars patternFor(int id) {
+  FourBars f;
+  id = jlimit(1, 54, id);
+  f.repeat = id > 18;
+  int pos = id - (f.repeat ? 19 : 1), variants = f.repeat ? 12 : 6;
+  f.extra = pos / variants;
+  f.order = {0, 1, 2, f.extra};
+  auto end = f.order.begin() + f.count();
+  std::sort(f.order.begin(), end);
+  for (int i = 0; i < pos % variants; ++i)
+    std::next_permutation(f.order.begin(), end);
+  return f;
+}
 struct Settings {
+  int pattern = 1;
+  double sourceTempo = 0;
   int target = 0;
   bool melodic = false, picked = false, alternative = false;
   int stretch = 100;
@@ -94,15 +129,70 @@ void stretchPhrase(Buf &phrase, int out, int shiftBy) {
   for (int c = 0; c < 2; c++)
     phrase.copyFrom(c, 0, converted, c, shift, out);
 }
+Ptr arrangeFour(const Buf &source, int id, int length, int pitch) {
+  auto plan = patternFor(id);
+  auto out = std::make_shared<Buf>(2, length);
+  int n = source.getNumSamples(), pos = 0, bar = 0;
+  std::array<Ptr, 3> bank{};
+  for (int i = 0; i < plan.count(); ++i) {
+    int k = plan.order[i], width = plan.width(i);
+    int first = int64(n) * k / 3, last = int64(n) * (k + 1) / 3;
+    bar += width;
+    int stop = int(std::round(double(bar) * length / 4)), num = stop - pos;
+    if (!bank[k]) {
+      auto a = std::make_shared<Buf>(2, last - first);
+      for (int c = 0; c < 2; ++c)
+        a->copyFrom(c, 0, source, c, first, last - first);
+      if (num != last - first || pitch)
+        stretchPhrase(*a, num, pitch);
+      bank[k] = a;
+    }
+    auto &a = *bank[k];
+    int available = a.getNumSamples();
+    for (int c = 0; c < 2; ++c) {
+      out->copyFrom(c, pos, a, c, 0, jmin(num, available));
+      if (num > available)
+        out->setSample(c, stop - 1, a.getSample(c, available - 1));
+    }
+    // Preserve a contiguous unprocessed boundary. Fade only real jumps.
+    bool joined = i && plan.order[i - 1] + 1 == k && !pitch &&
+                  n * 4LL == length * 3LL && width == 1 &&
+                  plan.width(i - 1) == 1;
+    if (!joined) {
+      int fade = jmin(128, num / 4);
+      if (pos)
+        out->applyGainRamp(pos - fade, fade, 1, 0);
+      out->applyGainRamp(pos, fade, 0, 1);
+    }
+    pos = stop;
+  }
+  out->applyGainRamp(length - 128, 128, 1, 0);
+  return out;
+}
 Ptr render(AudioFormatReader &rd, Settings s, int index,
            String *note = nullptr) {
   auto v = s.v;
-  int len = round(44100. * 240 * v[1] / s.tempo);
+  bool four = v[1] == 3 && s.pattern > 0;
+  double inputTempo = four && s.sourceTempo >= 40 && s.sourceTempo <= 240
+                          ? s.sourceTempo
+                          : s.tempo;
+  int len = round(44100. * 240 * v[1] / inputTempo);
   double step = rd.sampleRate / 44100.;
   int64 first = int64(rd.lengthInSamples * s.left);
   int64 available = int64(rd.lengthInSamples * s.right) - first;
   if (available < 64 || step <= 0 || len < 512)
     return {};
+  if (four) {
+    // If the user marked three bars by ear the first take honours both ends.
+    int marked = int(jmin(2000000., std::round(available / step)));
+    if ((s.picked && index == 0 && !s.alternative && marked <= 44100 * 18) ||
+        marked < len) {
+      if (marked < 44100)
+        return {};
+      len = marked;
+      s.stretch = 100;
+    }
+  }
   // Prefer whole phrases. When the selection is short, repeat on the grid
   // instead of wrapping the source reader at an arbitrary sample.
   int parts = v[1] * v[7], unique = parts;
@@ -201,7 +291,8 @@ Ptr render(AudioFormatReader &rd, Settings s, int index,
     }
   }
   clean(phrase, v[4] * .01f);
-  if (s.target)
+  int manualShift = s.target ? 0 : v[3];
+  if (s.target || four)
     v[3] = 0;
   if (v[3] || raw != period)
     stretchPhrase(phrase, period, v[3]);
@@ -235,7 +326,14 @@ Ptr render(AudioFormatReader &rd, Settings s, int index,
     wasReversed = rev;
   }
   result->applyGainRamp(len - 160, 160, 1, 0);
-  if (s.target || note) {
+  if (four) {
+    auto detected = loopKey(*result);
+    int change = s.target ? tuneOffset(detected, s.target) : manualShift;
+    len = int(std::round(44100. * 960 / s.tempo));
+    result = arrangeFour(*result, s.pattern, len, change);
+    if (note)
+      *note = shiftedName(detected, change);
+  } else if (s.target || note) {
     auto detected = loopKey(*result);
     int change = tuneOffset(detected, s.target);
     if (change) {
@@ -520,7 +618,7 @@ public:
   std::atomic<double> host{0};
   String info;
   std::array<float, 412> overview{};
-  double duration = 0;
+  double duration = 0, detectedBpm = 0;
   std::array<bool, 32> stars{};
   int variation = 0;
   Chops chops[32], previous[32];
@@ -585,6 +683,7 @@ public:
     msg = matches() ? "Lista para generar" : "Pulsa Separar con IA";
   }
   bool applySource(Settings &s) {
+    s.sourceTempo = detectedBpm;
     s.picked = cfg.left > 0 || cfg.right < 1;
     s.path = cfg.path;
     s.left = cfg.left;
@@ -1042,6 +1141,7 @@ public:
       selected = 0;
       loops = {b};
       used = cfg;
+      used.pattern = 0;
       used.tempo = tempo;
       used.v[1] = bars;
       used.v[2] = 1;
@@ -1067,6 +1167,8 @@ public:
     if (loops.empty() || stars[selected] || busy.exchange(true))
       return;
     auto s = used;
+    if (s.pattern && s.v[1] == 4)
+      s.v[1] = 3;
     s.alternative = true;
     s.target = projectKey;
     s.melodic = false;
@@ -1167,12 +1269,15 @@ public:
       return;
     Settings next = cfg;
     next.target = projectKey;
+    if (next.v[1] != 3)
+      next.pattern = 0;
     if (!scan && !applySource(next))
       return;
     listening = false;
     if (scan) {
       song.reset();
       originalOn = false;
+      detectedBpm = 0;
       sourcePath.clear();
       stemsFolder = File();
       preview[0].reset();
@@ -1195,7 +1300,7 @@ public:
     cursor = 0;
     cancel = false;
     msg = "Analizando...";
-    pool.addJob([this, s = next, scan, source = sourceID()]() {
+    pool.addJob([this, s = next, scan, source = sourceID()]() mutable {
       AudioFormatManager fm;
       fm.registerBasicFormats();
       std::unique_ptr<AudioFormatReader> reader(
@@ -1216,6 +1321,7 @@ public:
       }
       if (need) {
         estimate = analyse(*reader, tempo, cancel);
+        s.sourceTempo = tempo;
         std::array<float, 412> points{};
         Buf chunk(2, 8192);
         int64 total = reader->lengthInSamples;
@@ -1249,6 +1355,7 @@ public:
         ScopedLock guard(lock);
         if (!cancel) {
           song = std::make_shared<Song>(std::move(cache));
+          detectedBpm = tempo;
           duration = total / reader->sampleRate;
           overview = points;
         }
@@ -1296,6 +1403,8 @@ public:
         m = {};
       focus = 0;
       used = s;
+      if (s.pattern && s.v[1] == 3)
+        used.v[1] = 4;
       loops.clear();
       for (int idx : order)
         loops.push_back(fresh[idx]);
@@ -1633,11 +1742,12 @@ public:
     o.writeDouble(cfg.left);
     o.writeDouble(cfg.right);
     o.writeInt(cfg.stretch);
-    o.writeInt(-310);
+    o.writeInt(-330);
     o.writeInt(projectKey);
     o.writeDouble(manualTempo);
     o.writeInt(sourceID());
     o.writeInt(sources[selected]);
+    o.writeInt(cfg.pattern);
     if (JucePlugin_IsSynth && !loops.empty()) {
       auto &a = *loops[selected];
       int samples = a.getNumSamples();
@@ -1677,10 +1787,12 @@ public:
     ai = false;
     vocal = false;
     projectKey = 0;
+    cfg.pattern = 0;
+    detectedBpm = 0;
     if (in.getNumBytesRemaining() >= 24) {
       auto pos = in.getPosition();
       auto marker = in.readInt();
-      if (marker == -210 || marker == -310) {
+      if (marker == -210 || marker == -310 || marker == -330) {
         projectKey = jlimit(0, 24, in.readInt());
         if (marker == -210)
           projectKey = 0;
@@ -1691,6 +1803,8 @@ public:
         ai = src > 0;
         vocal = jlimit(0, 2, src - 1);
         sources[0] = jlimit(0, 3, in.readInt());
+        if (marker == -330)
+          cfg.pattern = jlimit(0, 54, in.readInt());
       } else
         in.setPosition(pos);
     }
@@ -1718,6 +1832,7 @@ public:
         cursor = 0;
         playing = false;
         used = cfg;
+        used.pattern = 0;
         used.tempo = tempo;
         used.v[1] = bars;
         used.v[2] = 1;
@@ -1825,6 +1940,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     XmlElement xml("LOOPSPRESET");
     for (int i = 0; i < 8; i++)
       xml.setAttribute("v" + String(i), p.cfg.v[i]);
+    xml.setAttribute("pattern", p.cfg.pattern);
     xml.setAttribute("stretch", p.cfg.stretch);
     xml.setAttribute("sync", p.cfg.sync);
     xml.setAttribute("manualTempo", p.manualTempo);
@@ -1850,6 +1966,10 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
         xml->getDoubleAttribute("manualTempo", knobs[0].getValue()),
         sendNotificationSync);
     sync.setToggleState(xml->getBoolAttribute("sync"), sendNotificationSync);
+    {
+      ScopedLock l(p.lock);
+      p.cfg.pattern = jlimit(0, 54, xml->getIntAttribute("pattern", 0));
+    }
     timeScale.setValue(xml->getIntAttribute("stretch", 100),
                        sendNotificationSync);
     presets.setSelectedId(0, dontSendNotification);
@@ -2242,6 +2362,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
       c->setVisible(studio);
     visible3();
     knobs[3].setVisible(tab == 1 && !p.projectKey);
+    rhythm.setVisible(tab == 1 && p.cfg.v[1] == 3);
     presets.setVisible(tab < 2);
     presets.setBounds(easy ? 487 : 44, easy ? 462 : 658, easy ? 381 : 210, 35);
     repaint();
@@ -2310,7 +2431,51 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
             proc.retune(i, id == 25 ? 0 : id);
         });
   }
+  TextButton rhythm;
+  int shownRhythm = -1;
+  void showPatterns() {
+    PopupMenu menu;
+    int current = p.cfg.pattern;
+    menu.addItem(1, "Mantener 3 compases", true, current == 0);
+    for (int type = 0; type < 2; type++) {
+      menu.addSectionHeader(String::fromUTF8(
+          type ? "Repetir un compás" : "Estirar sin cambiar el tono"));
+      for (int k = 0; k < 3; k++) {
+        PopupMenu choices;
+        int n = type ? 12 : 6;
+        int first = (type ? 19 : 1) + k * n;
+        for (int j = 0; j < n; ++j) {
+          int id = first + j;
+          choices.addItem(id + 1, patternFor(id).label(), true, id == current);
+        }
+        menu.addSubMenu(String(type ? "Repetir " : "Estirar ") +
+                            String::charToString(juce_wchar('A' + k)),
+                        choices, true, Image(),
+                        current >= first && current < first + n);
+      }
+    }
+    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&rhythm),
+                       [safe = Component::SafePointer<Panel>(this)](int id) {
+                         if (!safe || !id)
+                           return;
+                         ScopedLock l(safe->p.lock);
+                         safe->p.cfg.pattern = id - 1;
+                         safe->p.msg = id == 1 ? "Salida de 3 compases"
+                                               : "Salida de 4 compases";
+                         safe->refreshFields();
+                       });
+  }
   void refreshFields() {
+    rhythm.setVisible(tabNow == 1 && p.cfg.v[1] == 3);
+    rhythm.setEnabled(!p.busy);
+    if (shownRhythm != p.cfg.pattern) {
+      shownRhythm = p.cfg.pattern;
+      rhythm.setButtonText((shownRhythm ? String::fromUTF8("3 → 4   ") +
+                                              patternFor(shownRhythm).label()
+                                        : String("Mantener 3")) +
+                           String::fromUTF8("   ▾"));
+    }
+
     auto bpm = p.cfg.sync ? p.host.load() : p.manualTempo;
     if (!bpmField.isBeingEdited())
       bpmField.setText(bpm > 0 ? String(bpm, 2) : "Play", dontSendNotification);
@@ -2552,7 +2717,8 @@ public:
     StringArray hints{
         String::fromUTF8(
             "Tempo de salida cuando el enlace al proyecto está apagado."),
-        String::fromUTF8("Duración de cada WAV en compases de 4/4."),
+        String::fromUTF8(
+            "Elige 3 para estirar o repetir un compás y obtener cuatro."),
         "Cantidad de variaciones que quieres generar.",
         "Sube o baja el tono sin cambiar el tiempo. 0 conserva el tono.",
         String::fromUTF8(
@@ -2583,6 +2749,10 @@ public:
         p.cfg.v[i] = (int)knobs[i].getValue();
         if (i == 0)
           p.manualTempo = knobs[0].getValue();
+        if (i == 1) {
+          rhythm.setVisible(tabNow == 1 && p.cfg.v[1] == 3);
+          repaint();
+        }
         if (i >= 3)
           presets.setSelectedId(0, dontSendNotification);
       };
@@ -2622,6 +2792,14 @@ public:
       b.setColour(TextButton::textColourOffId, hot ? skin.ink : skin.paper);
       b.onClick = [this, i] { action(i); };
     }
+    addAndMakeVisible(rhythm);
+    rhythm.setBounds(197, 426, 230, 31);
+    rhythm.setColour(TextButton::buttonColourId, Colour(0xff363648));
+    rhythm.setColour(TextButton::textColourOffId, skin.mint);
+    rhythm.setTooltip(String::fromUTF8(
+        "A, B y C son los tres compases de origen. ×2 alarga uno. Una letra "
+        "doble lo repite. Pulsa Sacar loops para aplicar."));
+    rhythm.onClick = [this] { showPatterns(); };
     addAndMakeVisible(presets);
     presets.setBounds(44, 658, 210, 35);
     presets.addItemList({"Atlanta oscuro", String::fromUTF8("Melodía limpia"),
@@ -3035,6 +3213,12 @@ public:
     recall(0);
     return p.cfg.stretch == 125;
   }
+  void demoBars(int n) {
+    page(1);
+    knobs[1].setValue(n, sendNotificationSync);
+    knobs[2].setValue(1, sendNotificationSync);
+    timeScale.setValue(100, sendNotificationSync);
+  }
   void showRack(Rack vals) {
     page(3);
     for (int j = 0; j < 8; j++)
@@ -3434,7 +3618,7 @@ public:
               "Pasa el ratón sobre cada ajuste para ver su función. "
               "   •    Doble clic para restablecer."),
           27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.2"), 714, 600, 181, 14,
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.3"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -3624,6 +3808,7 @@ int runLoopsTest() {
     Settings t;
     t.tempo = 120;
     t.v[1] = 3;
+    t.pattern = 0;
     t.v[7] = 4;
     auto full = render(*testReader, t, 0);
     if (!full || full->getNumSamples() != 264600)
@@ -3662,6 +3847,58 @@ int runLoopsTest() {
           .004)
         return 95;
     std::cout << "Manual phrase aligned OK" << std::endl;
+  }
+  {
+    Settings t;
+    t.v[1] = 3;
+    t.tempo = 120;
+    t.sourceTempo = 120;
+    for (int id : {1, 19}) {
+      t.pattern = id;
+      auto test = render(*testReader, t, 0);
+      if (!test || test->getNumSamples() != 352800)
+        return 100;
+      for (int i = 0; i < 4; i++) {
+        int n = 0;
+        for (int j = 22051 + i * 88200; j <= 66150 + i * 88200; ++j)
+          if (test->getSample(0, j - 1) <= 0 && test->getSample(0, j) > 0)
+            ++n;
+        if (abs(n - 440) > 4)
+          return 101;
+      }
+    }
+    StringArray seen;
+    Buf abc(2, 44100);
+    for (int c = 0; c < 2; c++)
+      for (int j = 0; j < 44100; ++j)
+        abc.setSample(c, j,
+                      .4f * std::sin(6.283185307 * (300 + 300 * (j / 14700)) *
+                                     j / 44100.));
+    for (int id = 1; id <= 54; ++id) {
+      auto f = patternFor(id);
+      auto label = f.label();
+      if (seen.contains(label))
+        return 102;
+      seen.add(label);
+      auto out = arrangeFour(abc, id, 58800, 0);
+      int bar = 0;
+      for (int i = 0; i < f.count(); ++i) {
+        for (int q = 0; q < f.width(i); ++q, ++bar) {
+          int n = 0;
+          for (int j = bar * 14700 + 3676; j <= bar * 14700 + 11025; ++j)
+            if (out->getSample(0, j - 1) <= 0 && out->getSample(0, j) > 0)
+              ++n;
+          if (abs(n - (f.order[i] + 1) * 50) > 3) {
+            std::cout << "Wrong tone " << id << " " << bar << " " << n
+                      << std::endl;
+            return 103;
+          }
+        }
+      }
+      if (bar != 4)
+        return 104;
+    }
+    std::cout << "54 patterns + pitch + duration OK" << std::endl;
   }
   if (!p.matches()) {
     p.ai = false;
@@ -3777,6 +4014,7 @@ int runLoopsTest() {
   }
   p.cursor = p.loops[0]->getNumSamples() * .32;
   snap(JucePlugin_IsSynth ? "instrument-loops.png" : "loops.png");
+
   (&static_cast<HostWindow *>(ui.get())->panel)->showStudio();
   auto &slices = p.chops[0];
   int size = p.loops[0]->getNumSamples();
@@ -3817,6 +4055,7 @@ int runLoopsTest() {
     otherPlugin.prepareToPlay(48000, 512);
     if (otherPlugin.loops.size() != 1 ||
         otherPlugin.chops[0].at != p.chops[0].at ||
+        otherPlugin.cfg.pattern != p.cfg.pattern ||
         otherPlugin.projectKey != p.projectKey ||
         otherPlugin.manualTempo != p.manualTempo || otherPlugin.ai != p.ai ||
         otherPlugin.vocal != p.vocal)
@@ -3946,5 +4185,23 @@ int runLoopsTest() {
       p.chops[0].mode != 2)
     return 50;
   std::cout << "FX A/B + MIDI file + bank round trip OK" << std::endl;
+  panel.demoBars(3);
+  p.projectKey = 0;
+  for (int pattern : {1, 19}) {
+    p.cfg.pattern = pattern;
+    p.generate();
+    while (p.busy)
+      Thread::sleep(20);
+    if (p.used.v[1] != 4 || p.loops.size() != 1 ||
+        p.loops[0]->getNumSamples() != int(round(44100. * 960 / 137.5)))
+      return 105;
+    if (!writeLoop(file.getSiblingFile(pattern == 1 ? "stretchABC.wav"
+                                                    : "repeatAABC.wav"),
+                   p.loops[0]))
+      return 106;
+    if (pattern == 1)
+      snap("ritmo.png");
+  }
+  std::cout << "3 to 4 batch + export OK" << std::endl;
   return 0;
 }

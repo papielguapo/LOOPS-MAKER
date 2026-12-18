@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.2.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.3.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases sin añadir batería ni 808.
 
@@ -23,6 +23,18 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 El generador busca una frase continua. Los cortes contiguos se reproducen sin bajar el volumen entre ellos. El ajuste Cortes por compás determina el tamaño de las zonas que se pueden invertir con Reversa. Con Reversa a cero se mantiene el orden de las notas. Si el tramo es corto, repite bloques en la cuadrícula. Para conseguir más variedad, amplía la selección o reduce los compases. Un loop de 8 compases a 120 BPM ocupa 16 segundos. La duración al tempo de destino no garantiza que cada nota de una interpretación libre coincida con el metrónomo.
 
 La preescucha conserva la posición cuando la interfaz está ocupada y suaviza las transiciones de transporte durante unos 3 ms. Esta transición solo afecta a la escucha.
+
+## Pasar de tres compases a cuatro
+
+![Selector 3 a 4 en Crear](docs/ritmo.png)
+
+1. En Crear, marca tres compases con los extremos verdes y ajusta **Compases** a **3**. El menú **3 → 4** aparece junto a Estructura.
+2. Los compases de origen se llaman A, B y C. Elige cuál quieres alargar o repetir y en qué orden. Pulsa **Sacar loops**. Para empezar prueba con una sola toma.
+3. **A×2 B C** ocupa dos compases con A estirado y uno con cada parte restante. **A A B C** vuelve a disparar el primer compás. **A B A C** intercala la repetición. El tempo de salida determina la duración de los cuatro compases en 4/4. Para conservar el tono elige Key libre y cero semitonos.
+
+Hay 18 patrones de estiramiento y 36 de repetición. Cada uno incluye las tres partes. El menú también permite **Mantener 3 compases**. Los proyectos anteriores conservan la duración que tenían. El patrón se guarda en el proyecto y en los presets personales. Rehacer uno conserva la estructura del lote.
+
+Para la toma 01, una selección manual de entre 1 y 18 segundos se interpreta como los tres compases completos, repartidos en tercios iguales. Marca con cuidado los límites para que cada corte caiga a tiempo. En regiones más largas el motor usa el BPM estimado del original para buscar tres compases. Una estimación equivocada o un tempo variable pueden desplazar las divisiones.
 
 ## Banco
 

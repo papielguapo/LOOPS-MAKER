@@ -1,4 +1,4 @@
-LOOPS MAKER 3.2 | papielguapo
+LOOPS MAKER 3.3 | papielguapo
 
 ¿Solo quieres usar el sample?
 Pide el WAV exportado. Arrástralo a tu DAW. No necesitas instalar LOOPS MAKER.
@@ -24,3 +24,6 @@ Instala Python 3.13 x64 con el lanzador py. Mantén juntos Instalar-IA.ps1 y
 melodies.py. Abre PowerShell en la carpeta extraída y ejecuta .\Instalar-IA.ps1
 El instalador descarga el modelo y las dependencias con Internet.
 La separación se ejecuta en CPU en tu equipo.
+
+Con Compases en 3, usa el menú 3 → 4. A×2 B C estira el primer compás.
+A A B C lo repite. Pulsa Sacar loops para aplicar el patrón.
