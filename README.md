@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.1.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.2.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases sin añadir batería ni 808.
 
@@ -16,6 +16,14 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 2. Deja **Sin IA** para trabajar con la mezcla. El menú permite extraer **Melodía**, **Melodía + voz** o **Solo voz**. La separación se ejecuta al generar.
 3. Elige compases, cantidad de loops y, si quieres, una **Key de salida**. Pulsa **Sacar loops** y después **Escuchar**. Las flechas cambian de toma. Arrastra el WAV al Playlist cuando encuentres algo que te guste.
 
+**Melodía limpia** es el punto de partida en una instancia nueva. Mantiene el orden, con reversa, semitonos y reducción espectral a cero. Si ya tenías una sesión abierta, elige ese estilo para recuperar estos ajustes. Usa Key de salida en Libre para mantener la tonalidad.
+
+**Para conservar el fraseo**, marca dónde quieres empezar con el extremo verde izquierdo. Cuando acotas un tramo, la toma 01 empieza en ese punto, incluso al usar IA sobre la selección. Las otras tomas buscan entradas distintas dentro de la región, dando prioridad al sonido sostenido después de una pausa. Si quieres explorar alternativas cambia Variación o pulsa Rehacer uno.
+
+El generador busca una frase continua. Los cortes contiguos se reproducen sin bajar el volumen entre ellos. El ajuste Cortes por compás determina el tamaño de las zonas que se pueden invertir con Reversa. Con Reversa a cero se mantiene el orden de las notas. Si el tramo es corto, repite bloques en la cuadrícula. Para conseguir más variedad, amplía la selección o reduce los compases. Un loop de 8 compases a 120 BPM ocupa 16 segundos. La duración al tempo de destino no garantiza que cada nota de una interpretación libre coincida con el metrónomo.
+
+La preescucha conserva la posición cuando la interfaz está ocupada y suaviza las transiciones de transporte durante unos 3 ms. Esta transición solo afecta a la escucha.
+
 ## Banco
 
 ![Banco con favoritas y papelera](docs/lote.png)
@@ -28,7 +36,7 @@ Filtra por **Favoritas** para comparar con **Siguiente favorita**. Arrastra una 
 
 | Estilo | Tono | Reversa por corte | Cortes por compás | Resultado |
 | --- | ---: | ---: | ---: | --- |
-| Atlanta oscuro | −3 | 25 % | 1 | Frase más grave, con inversiones ocasionales |
+| Atlanta oscuro | −3 | 0 % | 1 | Frase más grave, sin inversiones y con reducción espectral al 35 % |
 | Melodía limpia | 0 | 0 % | 1 | Conserva el tono y la dirección |
 | Cortes rápidos | −2 | 10 % | 4 | Frases breves para crear movimiento |
 | Textura inversa | −5 | 100 % | 2 | Cada mitad de compás se escucha al revés |

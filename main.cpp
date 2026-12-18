@@ -2,6 +2,7 @@
 #include "vendor/signalsmith-stretch.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_dsp/juce_dsp.h>
+#include <thread>
 using namespace juce;
 using Buf = AudioBuffer<float>;
 using Ptr = std::shared_ptr<Buf>;
@@ -11,13 +12,13 @@ int tuneOffset(String, int);
 String shiftedName(String, int);
 struct Settings {
   int target = 0;
-  bool melodic = false;
+  bool melodic = false, picked = false, alternative = false;
   int stretch = 100;
   double left = 0, right = 1;
   String path;
   double tempo = 140;
   bool sync = true;
-  int v[8] = {140, 8, 20, -3, 75, 25, 0, 1};
+  int v[8] = {140, 8, 20, 0, 0, 0, 0, 1};
 };
 void clean(Buf &b, float strength) {
   if (strength <= 0)
@@ -98,47 +99,66 @@ Ptr render(AudioFormatReader &rd, Settings s, int index,
   auto v = s.v;
   int len = round(44100. * 240 * v[1] / s.tempo);
   double step = rd.sampleRate / 44100.;
-  int parts = v[1] * v[7], unique = parts > 3 ? (parts + 1) / 2 : parts;
-  int span = (len + parts - 1) / parts;
-  int search = round(rd.sampleRate * .45);
-  int raw = round(span * unique * 100. / s.stretch);
-  int needed = ceil(raw * step) + 4 + search;
-  int64 first = int64(rd.lengthInSamples * s.left),
-        available = int64(rd.lengthInSamples * s.right) - first;
-  if (available < 64 || needed > 30000000)
+  int64 first = int64(rd.lengthInSamples * s.left);
+  int64 available = int64(rd.lengthInSamples * s.right) - first;
+  if (available < 64 || step <= 0 || len < 512)
     return {};
-  int size = (int)jmin<int64>(available, needed);
+  // Prefer whole phrases. When the selection is short, repeat on the grid
+  // instead of wrapping the source reader at an arbitrary sample.
+  int parts = v[1] * v[7], unique = parts;
+  const double capacity = (available - 1) / step * s.stretch * .01;
+  if (capacity < len - 2) {
+    int bars = int((capacity + 2) * v[1] / len);
+    if (bars >= 1) {
+      int group = 1;
+      while (group * 2 <= bars)
+        group *= 2;
+      unique = group * v[7];
+    } else {
+      int div = 1;
+      while (div < 16 && capacity * div < len / double(v[1]) - 1)
+        div *= 2;
+      parts = v[1] * div;
+      unique = 1;
+    }
+  }
+  const int period = int(std::round(double(len) * unique / parts));
+  const int raw =
+      jmin(int(std::round(period * 100. / s.stretch)),
+           int(jmin(30000000., std::floor((available - 1) / step) + 1)));
+  if (raw < 64 || period > raw * 3LL)
+    return {};
+  const int required = int(std::ceil((raw - 1) * step)) + 1;
+  const bool anchored = s.picked && index == 0 && !s.alternative;
+  const int64 room = jmax<int64>(0, available - required);
+  // Divide the range of legal start positions across the bank. For a hand
+  // selection, take 1 always starts at the user's left marker.
+  const int64 zone = room / v[2];
+  int search =
+      anchored ? 0 : int(jmin<int64>(zone / 2, int64(rd.sampleRate * 1.6)));
+  int size = int(jmin<int64>(available, required + search));
   Random rng(1731 + index * 7919 + v[6] * 373);
-  int64 start = first + (int64)((available - size) *
-                                (index + 0.65 * rng.nextDouble()) / v[2]);
-  if (available > size) {
-    // Choose an audible phrase within this loop's zone, keeping temporal
-    // variety.
-    Buf probe(2, 4096);
+  int64 start = first;
+  if (!anchored && room > 0) {
+    Buf probe(2, jlimit(64, 4096, required / 6));
     float best = -1;
-    for (int option = 0; option < 6; option++) {
+    for (int option = 0; option < 6; ++option) {
+      double phase = v[6] || s.alternative ? rng.nextDouble() : .5;
       int64 candidate =
-          first + int64((available - size) *
-                        (index + (option + rng.nextDouble()) / 6.) / v[2]);
-      float score = 0, firstLevel = 0, lastLevel = 0;
-      for (int q = 0; q < 5; q++) {
-        int len = jmin(size, 4096);
-        if (rd.read(&probe, 0, len, candidate + (size - len) * q / 5, true,
+          first + int64(zone * index + (zone - search) * (option + phase) / 6.);
+      float score = 0, lo = 1, hi = 0;
+      for (int q = 0; q < 5; ++q) {
+        int n = jmin(size, probe.getNumSamples());
+        if (rd.read(&probe, 0, n, candidate + int64(size - n) * q / 4, true,
                     true)) {
-          float level = std::sqrt(probe.getRMSLevel(0, 0, len) +
-                                  probe.getRMSLevel(1, 0, len));
-          if (q == 0)
-            firstLevel = level;
-          if (q == 4)
-            lastLevel = level;
-          float d = 0;
-          for (int z = 2; z < len; z += 2)
-            d += std::abs(probe.getSample(0, z) - probe.getSample(0, z - 1));
-          score += jmin(.38f, level) - jmin(.075f, d / len);
+          float level = std::sqrt(
+              jmax(probe.getRMSLevel(0, 0, n), probe.getRMSLevel(1, 0, n)));
+          score += jmin(.42f, level);
+          lo = jmin(lo, level);
+          hi = jmax(hi, level);
         }
-        if (q == 4)
-          score -= .65f * std::abs(lastLevel - firstLevel);
       }
+      score -= .65f * (hi - lo);
       if (score > best) {
         best = score;
         start = candidate;
@@ -152,13 +172,22 @@ Ptr render(AudioFormatReader &rd, Settings s, int index,
     input.copyFrom(1, 0, input, 0, 0, size);
   int offset = 0;
   float best = 0;
-  if (size == needed) {
-    for (int i = 128; i < search; i += 128) {
-      float energy = input.getRMSLevel(0, i, 128) -
-                     .8f * input.getRMSLevel(0, i - 128, 128);
-      if (energy > best) {
-        best = energy;
-        offset = i - 128;
+  // Favour a breath before the onset and sustained sound afterwards.
+  // A single loud transient inside a sustained phrase is not a good cue.
+  const int hop = jmax(16, int(rd.sampleRate * .005));
+  if (search > hop * 10 && required > hop * 25) {
+    auto rms = [&](int i, int n) {
+      return jmax(input.getRMSLevel(0, i, n), input.getRMSLevel(1, i, n));
+    };
+    for (int i = hop * 8; i <= search; i += hop) {
+      float before = rms(i - 8 * hop, 8 * hop), attack = rms(i, 3 * hop),
+            body = rms(i + 3 * hop, 18 * hop);
+      float tail = rms(i + required - 6 * hop, 6 * hop);
+      float value = (attack - before) * .55f + (body - before) * .45f -
+                    .18f * std::abs(tail - before);
+      if (value > best && body > .003f) {
+        best = value;
+        offset = i - hop;
       }
     }
   }
@@ -166,33 +195,46 @@ Ptr render(AudioFormatReader &rd, Settings s, int index,
   for (int c = 0; c < 2; c++) {
     auto x = input.getReadPointer(c);
     for (int j = 0; j < phrase.getNumSamples(); j++) {
-      double pos = fmod(offset + j * step, size - 1.);
-      int m = (int)pos;
+      double pos = jmin(double(size - 1), offset + j * step);
+      int m = jmin(size - 2, int(pos));
       phrase.setSample(c, j, x[m] + float(pos - m) * (x[m + 1] - x[m]));
     }
   }
   clean(phrase, v[4] * .01f);
   if (s.target)
     v[3] = 0;
-  if (v[3] || s.stretch != 100) {
-    stretchPhrase(phrase, span * unique, v[3]);
-  }
+  if (v[3] || raw != period)
+    stretchPhrase(phrase, period, v[3]);
   auto result = std::make_shared<Buf>(2, len);
-  for (int i = 0; i < parts; i++) {
-    int from = i * len / parts, num = (i + 1) * len / parts - from;
-    int part = i < unique ? i
-                          : ((i == parts - 1 || rng.nextFloat() < .35f)
-                                 ? rng.nextInt(unique)
-                                 : i % unique);
+  // Keep neighbouring forward slices contiguous, including fractional bars.
+  // Only intentional jumps and the external loop seam need a short fade.
+  int previousEnd = -1;
+  bool wasReversed = false;
+  for (int i = 0; i < parts; ++i) {
+    int from = int(std::round(double(i) * len / parts));
+    int num = int(std::round(double(i + 1) * len / parts)) - from;
+    int part = i % unique;
     bool rev = rng.nextInt(100) < v[5];
-    for (int c = 0; c < 2; c++) {
-      auto x = phrase.getReadPointer(c, part * span);
-      for (int j = 0; j < num; j++) {
-        float env = jmin(1.f, jmin(j / 260.f, (num - 1 - j) / 650.f));
-        result->setSample(c, from + j, env * x[rev ? num - 1 - j : j]);
-      }
+    int begin = int(std::round(double(part) * period / unique));
+    if (part > 0 && !rev && !wasReversed)
+      begin = previousEnd;
+    bool continuous = part > 0 && !rev && !wasReversed;
+    for (int c = 0; c < 2; ++c) {
+      auto x = phrase.getReadPointer(c);
+      auto y = result->getWritePointer(c, from);
+      for (int j = 0; j < num; ++j)
+        y[j] = x[jmin(period - 1, begin + (rev ? num - 1 - j : j))];
     }
+    if (!continuous) {
+      int fade = jmin(160, num / 4);
+      result->applyGainRamp(from, fade, 0, 1);
+      if (from)
+        result->applyGainRamp(from - fade, fade, 1, 0);
+    }
+    previousEnd = begin + num;
+    wasReversed = rev;
   }
+  result->applyGainRamp(len - 160, 160, 1, 0);
   if (s.target || note) {
     auto detected = loopKey(*result);
     int change = tuneOffset(detected, s.target);
@@ -205,7 +247,7 @@ Ptr render(AudioFormatReader &rd, Settings s, int index,
       *note = shiftedName(detected, change);
   }
   result->applyGain(
-      jmin(20.f, .86f / jmax(.00001f, result->getMagnitude(0, len))));
+      jmin(6.f, .86f / jmax(.00001f, result->getMagnitude(0, len))));
   return result;
 }
 bool writeLoop(File file, Ptr b) {
@@ -543,6 +585,7 @@ public:
     msg = matches() ? "Lista para generar" : "Pulsa Separar con IA";
   }
   bool applySource(Settings &s) {
+    s.picked = cfg.left > 0 || cfg.right < 1;
     s.path = cfg.path;
     s.left = cfg.left;
     s.right = cfg.right;
@@ -575,8 +618,9 @@ public:
     int release = 0;
   };
   Voice voices[12]{};
-  bool releasePending = false;
+  uint64_t voiceRevision = 0;
   void silence() {
+    ++voiceRevision;
     originalOn = false;
     for (auto &x : voices)
       x = Voice{};
@@ -584,6 +628,7 @@ public:
   void hit(int k, float v) {
     if (k < 0 || k >= 12 || loops.empty())
       return;
+    ++voiceRevision;
     if (v > 0) {
       originalOn = false;
       playing = false;
@@ -766,6 +811,7 @@ public:
   }
   void resetBatch() {
     untuned = {};
+    recycle();
     stars.fill(false);
     dropped.fill(false);
     onDisk = {};
@@ -1021,6 +1067,7 @@ public:
     if (loops.empty() || stars[selected] || busy.exchange(true))
       return;
     auto s = used;
+    s.alternative = true;
     s.target = projectKey;
     s.melodic = false;
     s.v[6] = (s.v[6] + ++variation) % 1000;
@@ -1094,10 +1141,11 @@ public:
   bool playing = false;
   bool originalOn = false, whole = false;
   double songPos = 0;
-  std::vector<std::array<int16_t, 2>> song;
+  using Song = std::vector<std::array<int16_t, 2>>;
+  std::shared_ptr<const Song> song;
   void listenSong(double where = -1) {
     ScopedLock l(lock);
-    if (busy || song.empty() || duration <= 0)
+    if (busy || !song || song->empty() || duration <= 0)
       return;
     silence();
     playing = listening = false;
@@ -1123,7 +1171,7 @@ public:
       return;
     listening = false;
     if (scan) {
-      song.clear();
+      song.reset();
       originalOn = false;
       sourcePath.clear();
       stemsFolder = File();
@@ -1200,7 +1248,7 @@ public:
         }
         ScopedLock guard(lock);
         if (!cancel) {
-          song = std::move(cache);
+          song = std::make_shared<Song>(std::move(cache));
           duration = total / reader->sampleRate;
           overview = points;
         }
@@ -1239,6 +1287,11 @@ public:
         return;
       }
       auto order = rankTakes(profiles);
+      if (s.picked && !order.empty()) {
+        auto it = std::find(order.begin(), order.end(), 0);
+        if (it != order.end())
+          std::rotate(order.begin(), it, it + 1);
+      }
       for (auto &m : mixState)
         m = {};
       focus = 0;
@@ -1285,7 +1338,202 @@ public:
       busy = false;
     });
   }
-  void prepareToPlay(double sr, int) override { rate = sr; }
+  struct Playback {
+    Ptr clip, demo;
+    std::shared_ptr<const Song> song;
+    Chops map;
+    Voice voices[12]{};
+    uint64_t revision = 0;
+    int focus = 0;
+    bool playing = false, listening = false, originalOn = false, whole = false;
+    double cursor = 0, songPos = 0, listenPos = 0, left = 0, right = 1,
+           duration = 0;
+    float last[2]{}, tail[2]{};
+    int ramp = 0, rampSize = 128;
+    void transition() {
+      ramp = rampSize;
+      std::copy_n(last, 2, tail);
+    }
+    void smooth(Buf &buffer) {
+      int n = buffer.getNumSamples();
+      if (!n)
+        return;
+      for (int j = 0; j < n && ramp > 0; ++j, --ramp) {
+        float a = float(ramp) / rampSize;
+        for (int c = 0; c < jmin(2, buffer.getNumChannels()); ++c)
+          buffer.setSample(c, j,
+                           tail[c] * a + buffer.getSample(c, j) * (1 - a));
+      }
+      for (int c = 0; c < jmin(2, buffer.getNumChannels()); ++c)
+        last[c] = buffer.getSample(c, n - 1);
+    }
+    void silence() {
+      for (auto &x : voices)
+        x = Voice{};
+    }
+    void hit(int k, float velocity) {
+      if (k < 0 || k >= map.count)
+        return;
+      if (velocity > 0) {
+        if (map.muted[k])
+          return;
+        originalOn = listening = playing = false;
+        focus = k;
+        if (map.mode == 2)
+          silence();
+        voices[k] = {0, velocity, 0};
+      } else if (voices[k].pos >= 0 && map.mode == 0)
+        voices[k].release = 160;
+    }
+    void renderBlock(Buf &b, MidiBuffer &midi, double rate) {
+      if (clip && (cursor < 0 || cursor >= clip->getNumSamples()))
+        cursor = 0;
+      if (originalOn && !midi.isEmpty())
+        for (auto event : midi)
+          if (event.numBytes == 3 && (event.data[0] & 240) == 144 &&
+              event.data[2] > 0) {
+            originalOn = false;
+            break;
+          }
+      if (originalOn && song && !song->empty() && duration > 0) {
+        double first = whole ? 0 : left, end = whole ? 1 : right,
+               step = 1. / (rate * duration);
+        for (int j = 0; j < b.getNumSamples(); j++) {
+          if (songPos < first || songPos >= end)
+            songPos = first;
+          double at = songPos * song->size();
+          size_t k = jmin(song->size() - 1, size_t(at)),
+                 nx = jmin(k + 1, song->size() - 1);
+          float gain = .8f / 32768.f *
+                       jlimit(0.f, 1.f,
+                              float(jmin(songPos - first, end - songPos) *
+                                    duration * 250));
+          for (int c = 0; c < b.getNumChannels(); c++) {
+            float a = (*song)[k][c % 2];
+            b.setSample(c, j,
+                        gain * (a + float(at - k) * ((*song)[nx][c % 2] - a)));
+          }
+          songPos += step;
+        }
+        return;
+      }
+      if (listening && demo) {
+        auto &a = *demo;
+        int n = a.getNumSamples();
+        b.clear();
+        for (int j = 0; j < b.getNumSamples(); j++) {
+          int q = int(listenPos);
+          for (int c = 0; c < b.getNumChannels(); c++) {
+            auto x = a.getReadPointer(c % 2);
+            b.setSample(c, j,
+                        .8f * (x[q] + float(listenPos - q) *
+                                          (x[jmin(q + 1, n - 1)] - x[q])));
+          }
+          listenPos += 44100. / rate;
+          if (listenPos >= n) {
+            listening = false;
+            listenPos = 0;
+            break;
+          }
+        }
+        return;
+      }
+      if (!clip)
+        return;
+      auto &a = *clip;
+      int n = a.getNumSamples();
+      double speed[12]{};
+      for (int k = 0; k < map.count; ++k)
+        speed[k] = 44100. / rate * std::exp2(map.settings[k].pitch / 12.);
+      auto it = midi.begin();
+      for (int j = 0; j < b.getNumSamples(); ++j) {
+        while (it != midi.end() && (*it).samplePosition <= j) {
+          auto ev = *it;
+          if (ev.numBytes == 3) {
+            int status = ev.data[0] & 240;
+            if (status == 144 || status == 128)
+              hit(map.findNote(int(ev.data[1])),
+                  status == 144 ? ev.data[2] / 127.f : 0);
+            if (status == 176 && (ev.data[1] == 123 || ev.data[1] == 120))
+              silence();
+          }
+          ++it;
+        }
+        float mix[2]{};
+        bool active = false;
+        auto accumulate = [&](double pos, float gain) {
+          active = true;
+          int q = int(pos);
+          for (int c = 0; c < 2; c++) {
+            auto x = a.getReadPointer(c);
+            mix[c] += gain * (x[q] + float(pos - q) * (x[(q + 1) % n] - x[q]));
+          }
+        };
+        if (playing) {
+          accumulate(cursor, .75f);
+          cursor += 44100. / rate;
+          if (cursor >= n)
+            cursor -= n;
+        }
+        for (int k = 0; k < 12; k++) {
+          auto &v = voices[k];
+          if (v.pos < 0)
+            continue;
+          auto &m = map;
+          if (k >= m.count || m.muted[k]) {
+            v.pos = -1;
+            continue;
+          }
+          int begin = m.at[k], len = m.at[k + 1] - begin;
+          if (v.pos >= len) {
+            v.pos = -1;
+            continue;
+          }
+          float env = jmin(1.f, float(v.pos / 80), float((len - v.pos) / 180));
+          if (v.release)
+            env *= v.release / 160.f;
+          auto &e = m.settings[k];
+          double q = e.reverse ? jmax(0., len - 1 - v.pos) : v.pos;
+          accumulate(begin + q, env * v.gain * .0076f * e.level);
+          v.pos += speed[k];
+          if (v.pos >= len || (v.release > 0 && --v.release == 0))
+            v.pos = -1;
+        }
+        if (active)
+          for (int c = 0; c < b.getNumChannels(); c++)
+            b.setSample(c, j, jlimit(-1.f, 1.f, mix[c % 2]));
+      }
+    }
+
+  } rt;
+  int publishedIndex = -1;
+  double publishedCursor = -1, publishedSong = -1, publishedDemo = -1;
+  bool publishedPlaying = false, publishedOriginal = false,
+       publishedListening = false;
+  // Retire audio buffers away from processBlock. All access is under lock.
+  std::array<std::shared_ptr<const void>, 16> retired{};
+  void recycle() {
+    for (auto &p : retired)
+      p.reset();
+  }
+  template <typename T>
+  void keepOld(std::shared_ptr<T> &dst, const std::shared_ptr<T> &next) {
+    if (dst == next)
+      return;
+    if (dst && dst.use_count() == 1)
+      for (auto &slot : retired)
+        if (!slot) {
+          slot = std::move(dst);
+          break;
+        }
+    dst = next;
+  }
+  void prepareToPlay(double sr, int) override {
+    rate = sr;
+    rt.rampSize = jlimit(32, 2048, int(sr * .003));
+    rt.ramp = 0;
+    rt.last[0] = rt.last[1] = 0;
+  }
   void releaseResources() override {}
   void processBlock(Buf &b, MidiBuffer &midi) override {
     struct Meter {
@@ -1305,126 +1553,63 @@ public:
         if (auto bpm = pos->getBpm())
           if (*bpm >= 30 && *bpm <= 400)
             host.store(*bpm);
-    CriticalSection::ScopedTryLockType l(lock);
-    if (!l.isLocked()) {
-      if (!midi.isEmpty())
-        releasePending = true;
-      return;
+    juce::ScopedNoDenormals noDenormals;
+    // Never wait on the editor. During contention the audio thread keeps
+    // advancing the same immutable buffers, transport and MIDI voices.
+    CriticalSection::ScopedTryLockType guard(lock);
+    if (guard.isLocked()) {
+      auto next = loops.empty() ? Ptr{} : loops[selected];
+      bool changed =
+          rt.clip != next || rt.demo != preview[vocal] || rt.song != song;
+      bool seek = cursor != publishedCursor || songPos != publishedSong ||
+                  listenPos != publishedDemo;
+      bool switching = playing != publishedPlaying ||
+                       originalOn != publishedOriginal ||
+                       listening != publishedListening;
+      if ((changed || seek || switching) &&
+          (rt.playing || rt.originalOn || rt.listening || playing ||
+           originalOn || listening))
+        rt.transition();
+      if (changed) {
+        keepOld(rt.clip, next);
+        keepOld(rt.demo, preview[vocal]);
+        keepOld(rt.song, song);
+      }
+      if (cursor != publishedCursor || publishedIndex != selected)
+        rt.cursor = cursor;
+      if (songPos != publishedSong || originalOn != publishedOriginal)
+        rt.songPos = songPos;
+      if (listenPos != publishedDemo || listening != publishedListening)
+        rt.listenPos = listenPos;
+      if (playing != publishedPlaying || voiceRevision != rt.revision)
+        rt.playing = playing;
+      if (originalOn != publishedOriginal || voiceRevision != rt.revision)
+        rt.originalOn = originalOn;
+      if (listening != publishedListening || voiceRevision != rt.revision)
+        rt.listening = listening;
+      if (rt.revision != voiceRevision || publishedIndex != selected) {
+        std::copy_n(voices, 12, rt.voices);
+        rt.revision = voiceRevision;
+      }
+      rt.focus = focus;
+      rt.map = chops[selected];
+      rt.whole = whole;
+      rt.left = cfg.left;
+      rt.right = cfg.right;
+      rt.duration = duration;
+      publishedIndex = selected;
     }
-    if (releasePending) {
-      silence();
-      releasePending = false;
-    }
-    if (originalOn && !midi.isEmpty())
-      for (auto event : midi)
-        if (event.numBytes == 3 && (event.data[0] & 240) == 144 &&
-            event.data[2] > 0) {
-          originalOn = false;
-          break;
-        }
-    if (originalOn && !song.empty() && duration > 0) {
-      double first = whole ? 0 : cfg.left, end = whole ? 1 : cfg.right,
-             step = 1. / (rate * duration);
-      for (int j = 0; j < b.getNumSamples(); j++) {
-        if (songPos < first || songPos >= end)
-          songPos = first;
-        double at = songPos * song.size();
-        size_t k = jmin(song.size() - 1, size_t(at)),
-               nx = jmin(k + 1, song.size() - 1);
-        float gain = .8f / 32768.f *
-                     jlimit(0.f, 1.f,
-                            float(jmin(songPos - first, end - songPos) *
-                                  duration * 250));
-        for (int c = 0; c < b.getNumChannels(); c++) {
-          float a = song[k][c % 2];
-          b.setSample(c, j, gain * (a + float(at - k) * (song[nx][c % 2] - a)));
-        }
-        songPos += step;
-      }
-      return;
-    }
-    if (listening && preview[vocal]) {
-      auto &a = *preview[vocal];
-      int n = a.getNumSamples();
-      b.clear();
-      for (int j = 0; j < b.getNumSamples(); j++) {
-        int q = int(listenPos);
-        for (int c = 0; c < b.getNumChannels(); c++) {
-          auto x = a.getReadPointer(c % 2);
-          b.setSample(c, j,
-                      .8f * (x[q] + float(listenPos - q) *
-                                        (x[jmin(q + 1, n - 1)] - x[q])));
-        }
-        listenPos += 44100. / rate;
-        if (listenPos >= n) {
-          listening = false;
-          listenPos = 0;
-          break;
-        }
-      }
-      return;
-    }
-    if (loops.empty())
-      return;
-    auto &a = *loops[selected];
-    int n = a.getNumSamples();
-    auto it = midi.begin();
-    for (int j = 0; j < b.getNumSamples(); ++j) {
-      while (it != midi.end() && (*it).samplePosition <= j) {
-        auto ev = *it;
-        if (ev.numBytes == 3) {
-          int status = ev.data[0] & 240;
-          if (status == 144 || status == 128)
-            hit(chops[selected].findNote(int(ev.data[1])),
-                status == 144 ? ev.data[2] / 127.f : 0);
-          if (status == 176 && (ev.data[1] == 123 || ev.data[1] == 120))
-            silence();
-        }
-        ++it;
-      }
-      float mix[2]{};
-      bool active = false;
-      auto accumulate = [&](double pos, float gain) {
-        active = true;
-        int q = int(pos);
-        for (int c = 0; c < 2; c++) {
-          auto x = a.getReadPointer(c);
-          mix[c] += gain * (x[q] + float(pos - q) * (x[(q + 1) % n] - x[q]));
-        }
-      };
-      if (playing) {
-        accumulate(cursor, .75f);
-        cursor += 44100. / rate;
-        if (cursor >= n)
-          cursor -= n;
-      }
-      for (int k = 0; k < 12; k++) {
-        auto &v = voices[k];
-        if (v.pos < 0)
-          continue;
-        auto &m = chops[selected];
-        if (k >= m.count || m.muted[k]) {
-          v.pos = -1;
-          continue;
-        }
-        int begin = m.at[k], len = m.at[k + 1] - begin;
-        if (v.pos >= len) {
-          v.pos = -1;
-          continue;
-        }
-        float env = jmin(1.f, float(v.pos / 80), float((len - v.pos) / 180));
-        if (v.release)
-          env *= v.release / 160.f;
-        auto &e = m.settings[k];
-        double q = e.reverse ? jmax(0., len - 1 - v.pos) : v.pos;
-        accumulate(begin + q, env * v.gain * .0076f * e.level);
-        v.pos += 44100. / rate * std::exp2(e.pitch / 12.);
-        if (v.pos >= len || (v.release > 0 && --v.release == 0))
-          v.pos = -1;
-      }
-      if (active)
-        for (int c = 0; c < b.getNumChannels(); c++)
-          b.setSample(c, j, jlimit(-1.f, 1.f, mix[c % 2]));
+    rt.renderBlock(b, midi, rate);
+    rt.smooth(b);
+    if (guard.isLocked()) {
+      publishedCursor = cursor = rt.cursor;
+      publishedSong = songPos = rt.songPos;
+      publishedDemo = listenPos = rt.listenPos;
+      publishedPlaying = playing = rt.playing;
+      publishedOriginal = originalOn = rt.originalOn;
+      publishedListening = listening = rt.listening;
+      focus = rt.focus;
+      std::copy_n(rt.voices, 12, voices);
     }
   }
   const String getName() const override { return JucePlugin_Name; }
@@ -1469,7 +1654,7 @@ public:
     ScopedLock l(lock);
     MemoryInputStream in(data, n, false);
     originalOn = false;
-    song.clear();
+    song.reset();
     duration = 0;
     cfg.path = in.readString();
     cfg.sync = in.readBool();
@@ -2249,12 +2434,13 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
   }
   void timerCallback() override {
     ScopedLock l(p.lock);
+    p.recycle();
     for (int i = 0; i < 9; i++)
       buttons[i].setEnabled(
           i == 6 ? p.busy.load()
                  : (i < 2 ? !p.busy && !(i == 1 && p.cfg.path.isEmpty())
                           : !p.loops.empty() && (i < 7 || !p.busy)));
-    originalBtn.setEnabled(!p.busy && !p.song.empty());
+    originalBtn.setEnabled(!p.busy && p.song && !p.song->empty());
     originalBtn.setButtonText(p.originalOn ? "Parar original"
                                            : "Escuchar original");
     originalBtn.setColour(TextButton::textColourOffId,
@@ -2442,14 +2628,17 @@ public:
                          String::fromUTF8("Cortes rápidos"), "Textura inversa"},
                         1);
     presets.setTextWhenNothingSelected("Personalizado");
-    if (p.cfg.v[3] == -3 && p.cfg.v[7] == 1 && p.cfg.v[5] == 25 &&
-        p.cfg.stretch == 100)
+    if (p.cfg.v[3] == -3 && p.cfg.v[7] == 1 && p.cfg.v[5] == 0 &&
+        p.cfg.v[4] == 35 && p.cfg.stretch == 100)
       presets.setSelectedId(1, dontSendNotification);
+    if (!p.cfg.v[3] && !p.cfg.v[4] && !p.cfg.v[5] && !p.cfg.v[6] &&
+        p.cfg.v[7] == 1 && p.cfg.stretch == 100)
+      presets.setSelectedId(2, dontSendNotification);
     presets.setColour(ComboBox::backgroundColourId, Colour(0xff2b2b3c));
     presets.setColour(ComboBox::outlineColourId, Colours::transparentBlack);
     presets.onChange = [this] {
-      int recipes[][7] = {{8, 20, -3, 75, 25, 0, 1},
-                          {4, 10, 0, 60, 0, 0, 1},
+      int recipes[][7] = {{8, 20, -3, 35, 0, 0, 1},
+                          {4, 10, 0, 0, 0, 0, 1},
                           {4, 16, -2, 70, 10, 7, 4},
                           {8, 12, -5, 85, 100, 4, 2}};
       int n = presets.getSelectedId() - 1;
@@ -3245,7 +3434,7 @@ public:
               "Pasa el ratón sobre cada ajuste para ver su función. "
               "   •    Doble clic para restablecer."),
           27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.1"), 714, 600, 181, 14,
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.2"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -3431,6 +3620,49 @@ int runLoopsTest() {
     if (abs(n - 494) > 4)
       return 74;
   }
+  {
+    Settings t;
+    t.tempo = 120;
+    t.v[1] = 3;
+    t.v[7] = 4;
+    auto full = render(*testReader, t, 0);
+    if (!full || full->getNumSamples() != 264600)
+      return 90;
+    double worst = 0;
+    for (int j = 200; j < 264400; ++j)
+      worst =
+          jmax(worst, std::abs(double(full->getSample(0, j)) -
+                               .86 * std::sin(6.283185307 * 440 * j / 44100.)));
+    std::cout << "Continuous phrase peak error " << worst << std::endl;
+    if (worst > .004)
+      return 91;
+    t.v[1] = 8;
+    t.v[7] = 1;
+    t.right = .36;
+    auto repeat = render(*testReader, t, 0);
+    if (!repeat || repeat->getNumSamples() != 705600)
+      return 92;
+    for (int j = 88200; j < 705600; j++)
+      if (std::abs(repeat->getSample(0, j) - repeat->getSample(0, j - 88200)) >
+          .0001f)
+        return 93;
+    std::cout << "Short region + bar repeats OK" << std::endl;
+    t.picked = true;
+    t.left = .123;
+    t.right = .97;
+    t.v[1] = 2;
+    t.v[2] = 20;
+    auto manual = render(*testReader, t, 0);
+    if (!manual)
+      return 94;
+    int first = int(t.left * testReader->lengthInSamples);
+    for (int j = 256; j < manual->getNumSamples() - 256; j += 37)
+      if (std::abs(manual->getSample(0, j) -
+                   .86 * std::sin(6.283185307 * 440 * (first + j) / 44100.)) >
+          .004)
+        return 95;
+    std::cout << "Manual phrase aligned OK" << std::endl;
+  }
   if (!p.matches()) {
     p.ai = false;
     p.cfg.left = .08;
@@ -3497,6 +3729,52 @@ int runLoopsTest() {
   p.processBlock(buffer, midi);
   if (buffer.getMagnitude(0, 512) <= 0)
     return 3;
+  {
+    // Hold the real editor lock while rendering 32 consecutive blocks.
+    std::atomic<bool> held{false}, done{false};
+    std::thread editor([&] {
+      ScopedLock l(p.lock);
+      held = true;
+      while (!done)
+        Thread::sleep(1);
+    });
+    while (!held)
+      Thread::sleep(1);
+    double pos = p.cursor;
+    float diff = 0;
+    for (int block = 0; block < 32; block++) {
+      buffer.clear();
+      p.processBlock(buffer, midi);
+      for (int j = 0; j < 512; j++) {
+        int q = int(pos);
+        auto x = p.loops[0]->getReadPointer(0);
+        float ref = .75f * (x[q] + float(pos - q) * (x[q + 1] - x[q]));
+        diff = jmax(diff, std::abs(buffer.getSample(0, j) - ref));
+        pos += 44100. / 48000.;
+      }
+    }
+    done = true;
+    editor.join();
+    p.processBlock(buffer, midi);
+    std::cout << "32 busy blocks error " << diff << std::endl;
+    if (diff > .000001f ||
+        std::abs(p.cursor - pos - 512 * 44100. / 48000.) > .001)
+      return 96;
+    float last = buffer.getSample(0, 511);
+    p.cursor = 1234;
+    p.processBlock(buffer, midi);
+    if (std::abs(last - buffer.getSample(0, 0)) > .00001f)
+      return 97;
+    last = buffer.getSample(0, 511);
+    p.playing = false;
+    buffer.clear();
+    p.processBlock(buffer, midi);
+    if (std::abs(last - buffer.getSample(0, 0)) > .00001f ||
+        buffer.getMagnitude(160, 352) > .00001f)
+      return 98;
+    p.playing = true;
+    std::cout << "Seek + pause smoothing OK" << std::endl;
+  }
   p.cursor = p.loops[0]->getNumSamples() * .32;
   snap(JucePlugin_IsSynth ? "instrument-loops.png" : "loops.png");
   (&static_cast<HostWindow *>(ui.get())->panel)->showStudio();
