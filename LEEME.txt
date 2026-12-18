@@ -1,4 +1,4 @@
-LOOPS MAKER 3.4 | papielguapo
+LOOPS MAKER 3.5 | papielguapo
 
 ¿Solo quieres usar el sample?
 Pide el WAV exportado. Arrástralo a tu DAW. No necesitas instalar LOOPS MAKER.
@@ -15,7 +15,7 @@ Usa el BPM del loop si quieres que coincida con la cuadrícula.
 4. Pulsa Escuchar original y arrastra los extremos verdes del tramo elegido.
    La toma 01 respeta el inicio del tramo marcado. Para conservar el fraseo usa
    Melodía limpia y Tonalidad en Libre.
-   Elige Sin IA y pulsa Sacar loops. Usa Escuchar o entra en Banco.
+   Elige Sin IA y pulsa Crear y escuchar. Banco se abre con la primera toma.
    Tonalidad se aplica a nuevas tomas. Pulsa la tonalidad junto a Arrastrar WAV
    para cambiar solo la toma que escuchas. Original revierte ese cambio.
 
@@ -25,8 +25,8 @@ melodies.py. Abre PowerShell en la carpeta extraída y ejecuta .\Instalar-IA.ps1
 El instalador descarga el modelo y las dependencias con Internet.
 La separación se ejecuta en CPU en tu equipo.
 
-Con Compases en 3, usa el menú 3 → 4. A×2 B C estira el primer compás.
-A A B C lo repite. Pulsa Sacar loops para aplicar el patrón.
+Con Compases en 3, elige Estirar y A para alargar el primer compás.
+Repetir y A lo dispara dos veces. Más órdenes muestra las demás opciones.
 
 Abre Patrones y pulsa una letra por posición. Prueba A B A C.
 Original recupera la toma de partida. Arrastra el WAV para conservar tu versión.
@@ -43,3 +43,11 @@ Pulsa la tonalidad junto a Arrastrar WAV para editar solo esa toma. Semitonos pe
 Arrastra la onda grande desde Crear, Banco o Patrones para sacar el loop completo. En Piano, arrastra desde el interior de un segmento o desde una tecla para sacar un WAV individual. Las marcas se arrastran para editar límites. En Teclado, las teclas exportan el corte seleccionado a distintas alturas. La onda sigue exportando el corte de origen con sus propios ajustes.
 
 Exportar WAV por nota guarda las teclas activas en una carpeta nueva. Cada archivo incluye el número MIDI y la nota de disparo, por ejemplo 060_C5. Se aplican la reversa, los semitonos y el nivel del corte. Los archivos arrastrados permanecen en Música/LOOPS MAKER/Playlist y los cortes en su subcarpeta Slices. Mantén esos archivos donde están si tu DAW los referencia. Para cambiar de equipo, incluye los WAV al copiar el proyecto.
+
+
+Para pasar de seis a ocho, genera seis compases y entra en Patrones desde Banco.
+Pulsa 8 compases. A seguido de Estirar suena durante dos compases. A seguido
+de A suena dos veces. Original devuelve los seis compases de partida.
+
+Al guardar el proyecto, los dos VST3 incluyen el audio de las tomas y sus cortes.
+Esto aumenta el tamaño del archivo. Conserva el original y los WAV importantes.

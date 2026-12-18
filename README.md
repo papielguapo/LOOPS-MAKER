@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.4.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.5.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases sin añadir batería ni 808.
 
@@ -10,11 +10,19 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 
 [Guía de instalación y envío de samples](LEEME.txt)
 
+## Del audio al Playlist
+
+![Pantalla inicial](docs/inicio.png)
+
+1. **Crear** · Suelta el audio, escucha el original y ajusta los extremos verdes.
+2. **Banco** · Pulsa **Crear y escuchar**. La primera toma suena automáticamente. Compara con los botones anterior y siguiente. Pulsa pausa para conservar el punto de escucha o stop para volver al inicio.
+3. **Exportar** · Arrastra la onda grande al DAW. Para cambiar el ritmo de esa toma antes de exportar, entra en **Patrones**.
+
 ## Crear
 
 1. Arrastra una canción. Pulsa **Escuchar original** para oír el tramo en bucle o haz clic en la onda superior para saltar a un punto. Arrastra los extremos verdes para elegir el inicio y el final. Si haces clic fuera del tramo puedes explorar el resto de la canción sin cambiar la selección. **Todo** recupera la canción completa.
 2. Deja **Sin IA** para trabajar con la mezcla. El menú permite extraer **Melodía**, **Melodía + voz** o **Solo voz**. La separación se ejecuta al generar.
-3. Elige compases, cantidad de loops y, si quieres, una **Tonalidad**. Pulsa **Sacar loops** y después **Escuchar**. Las flechas cambian de toma. Arrastra el WAV al Playlist cuando encuentres algo que te guste.
+3. Elige compases, cantidad de loops y, si quieres, una **Tonalidad**. Pulsa **Crear y escuchar** o **Separar y escuchar** si has elegido IA. **Crear otro lote** reemplaza las tomas actuales. Arrastra el WAV al Playlist cuando encuentres algo que te guste.
 
 **Melodía limpia** es el punto de partida en una instancia nueva. Mantiene el orden, con reversa, semitonos y reducción espectral a cero. Si ya tenías una sesión abierta, elige ese estilo para recuperar estos ajustes. Usa Tonalidad en Libre para mantener la tonalidad.
 
@@ -65,13 +73,28 @@ Durante la escucha, cambia de toma con las flechas para comparar desde el mismo 
 
 Marca una toma con ★ y pulsa **Más como este** para buscar una nueva frase con notas y dinámica parecidas dentro de la fuente del lote. La añade al final si hay espacio y encuentra otro inicio. Funciona con lotes analizados de menos de 32 tomas. Una región muy breve puede no ofrecer otra frase.
 
+## Jugar con seis u ocho compases
+
+![Seis compases editables](docs/seis.png)
+
+En **Crear**, elige 6. Una vez en **Banco**, pulsa **Patrones** sobre la onda. Las letras A–F corresponden a los seis compases de esa toma. Cambia las letras a tu gusto. Al pulsar **8 compases**, el editor propone alargar A y D. La duración cambia solo en esa toma. Cada casilla ocupa un compás.
+
+![Dos compases estirados para obtener ocho de salida](docs/ocho.png)
+
+- **A · Estirar** mantiene A durante dos compases sin volver a atacarlo. La raya de las sugerencias significa Estirar. Puedes encadenarlo para alargar más.
+- **A · A** reproduce el primer compás dos veces. Puedes combinar las dos técnicas. Prueba **A · Estirar · B · C · D · D · E · F**.
+- **Otras cuatro** renueva las propuestas. Elige una para escucharla. **Original** devuelve la toma a su orden y duración iniciales. **6 compases** acorta el arreglo actual, quitando antes las prolongaciones o las repeticiones contiguas.
+- Si generaste ocho compases desde el principio, elige entre A–H o Estirar a partir de la segunda casilla. Los botones 6 y 8 aparecen en las tomas de seis compases.
+
 ## Pasar de tres compases a cuatro
 
 ![Selector 3 a 4 en Crear](docs/ritmo.png)
 
-1. En Crear, marca tres compases con los extremos verdes y ajusta **Compases** a **3**. El menú **3 → 4** aparece junto a Estructura.
-2. Los compases de origen se llaman A, B y C. Elige cuál quieres alargar o repetir y en qué orden. Pulsa **Sacar loops**. Para empezar prueba con una sola toma.
+1. En Crear, marca tres compases con los extremos verdes y ajusta **Compases** a **3**. El panel derecho ofrece **Mantener 3**, **Estirar** y **Repetir**. Elige A, B o C. La anchura de las casillas representa cuánto dura cada parte. **Más órdenes** abre las 54 variantes.
+2. Los compases de origen se llaman A, B y C. Elige cuál quieres alargar o repetir y en qué orden. Pulsa **Crear y escuchar**. Para empezar prueba con una sola toma.
 3. **A×2 B C** ocupa dos compases con A estirado y uno con cada parte restante. **A A B C** vuelve a disparar el primer compás. **A B A C** intercala la repetición. El tempo de salida determina la duración de los cuatro compases en 4/4. Para conservar el tono elige Tonalidad en Libre y cero semitonos.
+
+![Repetir el bloque A](docs/repetir.png)
 
 Hay 18 patrones de estiramiento y 36 de repetición. Cada uno incluye las tres partes. El menú también permite **Mantener 3 compases**. Los proyectos anteriores conservan la duración que tenían. El patrón se guarda en el proyecto y en los presets personales. Rehacer uno conserva la estructura del lote.
 
@@ -127,7 +150,13 @@ Las 12 zonas sobre la onda muestran la tecla que dispara cada corte y su número
 | Iguales | Reparte el audio en 12 partes iguales y reactiva las notas. |
 | Deshacer | Alterna entre el último ajuste y el anterior de la toma actual. |
 
-Auto e Iguales reinician las ediciones. Cada loop mantiene sus marcas mientras está en el lote. Al guardar un proyecto con el instrumento, solo se conserva el audio y el mapa de la toma seleccionada. Rehacer una toma reinicia sus cortes. La edición del mapa MIDI no modifica el WAV del loop completo. Para capturar tu interpretación, grábala o renderízala en el DAW.
+Auto e Iguales reinician las ediciones. Cada loop mantiene sus marcas mientras está en el lote. Ambas versiones guardan el audio renderizado y los cortes del lote dentro del estado del plugin. Rehacer una toma reinicia sus cortes. La edición del mapa MIDI no modifica el WAV del loop completo. Para capturar tu interpretación, grábala o renderízala en el DAW.
+
+## Guardar el proyecto
+
+Los dos VST3 incluyen las tomas del lote en el estado que recibe el DAW, con las estrellas, los descartes, la selección, el tempo y las marcas MIDI. Un lote de 20 tomas de ocho compases a 137,5 BPM ocupa unos 98,5 MB antes de que el DAW lo empaquete. Los arreglos de seis y ocho compases pueden añadir el audio de partida. Guarda una copia de los WAV importantes si tu DAW limita el tamaño del estado. Los proyectos anteriores siguen teniendo solo los datos que guardó su versión.
+
+El proyecto conserva el resultado sonoro. No guarda la canción completa, el análisis de la fuente ni todo el historial de ediciones. Conserva el original para generar otras tomas. Al abrir audio se sustituye el lote. Para compartir un proyecto recoge también los WAV que hayas arrastrado al Playlist.
 
 ## Mis guardados
 

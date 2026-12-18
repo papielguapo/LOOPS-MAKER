@@ -2,6 +2,7 @@
 struct Motif {
   std::array<float, 12> notes{};
   std::array<float, 8> dynamics{};
+  std::array<float, 8> harmony{};
   int64 start = -1, span = 0;
   float merit = 0;
 };
@@ -55,11 +56,79 @@ Chroma localNotes(const Buf &audio, int start, double rate, dsp::FFT &fft) {
   }
   return notes;
 }
+// Chord templates are a confidence-weighted ranking hint only.
+// Ambiguous frames (noise, percussion, single notes) do not force a key.
+struct HarmonicFrame {
+  int root = 0;
+  float confidence = 0;
+};
+HarmonicFrame inferHarmony(const Chroma &c) {
+  float sum = 0;
+  for (auto v : c)
+    sum += v;
+  if (sum < 1.e-6f)
+    return {};
+  float best = 0, runner = 0;
+  int root = 0;
+  for (int k = 0; k < 12; k++) {
+    float third = jmax(c[(k + 3) % 12], c[(k + 4) % 12]),
+          fifth = c[(k + 7) % 12];
+    float score =
+        (c[k] + third + .9f * fifth + .7f * jmin(c[k], third, fifth)) / sum;
+    if (score > best) {
+      runner = best;
+      best = score;
+      root = k;
+    } else
+      runner = jmax(runner, score);
+  }
+  float support = jmin(c[root], jmax(c[(root + 3) % 12], c[(root + 4) % 12]),
+                       c[(root + 7) % 12]) /
+                  sum;
+  return {root,
+          jlimit(0.f, 1.f, (best - runner) * 4) * jmin(1.f, support * 15)};
+}
+float cadence(HarmonicFrame last, HarmonicFrame first) {
+  int move = (last.root - first.root + 12) % 12;
+  return jmin(first.confidence, last.confidence) * (move == 7   ? 1.f
+                                                    : move == 5 ? .8f
+                                                    : move == 0 ? .55f
+                                                                : 0.f);
+}
+// Remove the step between endpoints without inserting silence or shifting
+// timing. Use the same short smoothstep window on both stereo channels.
+void blendCut(Buf &b, int at) {
+  int n = b.getNumSamples(), w = jmin(88, at, n - at);
+  if (w < 2)
+    return;
+  for (int c = 0; c < 2; c++) {
+    auto x = b.getWritePointer(c);
+    float midpoint = .5f * (x[at - 1] + x[at]);
+    for (int j = 0; j < w; j++) {
+      float t = j / float(w - 1), a = t * t * (3 - 2 * t);
+      for (int i : {at - 1 - j, at + j})
+        x[i] = midpoint + a * (x[i] - midpoint);
+    }
+  }
+}
+void edgeFade(Buf &b, int width) {
+  int n = b.getNumSamples();
+  width = jmin(width, n / 2);
+  for (int j = 0; j < width; j++) {
+    float u = j / float(jmax(1, width - 1)), gain = u * u * (3 - 2 * u);
+    for (int c = 0; c < 2; c++) {
+      auto x = b.getWritePointer(c);
+      x[j] *= gain;
+      x[n - 1 - j] *= gain;
+    }
+  }
+}
 struct MusicMap {
   int hop = 1;
   int64 origin = 0;
   std::vector<float> envelope;
   std::vector<Chroma> chords;
+  std::vector<HarmonicFrame> harmonic;
   float peak = 0;
   bool build(AudioFormatReader &rd, double l, double r,
              const std::atomic<bool> &cancel) {
@@ -86,6 +155,14 @@ struct MusicMap {
         if (k % 10 == 0)
           chords.push_back(localNotes(chunk, start, rd.sampleRate, fft));
       }
+    }
+    for (int i = 0; i < int(chords.size()); i++) {
+      Chroma window{};
+      for (int j = jmax(0, i - 1); j <= jmin(int(chords.size()) - 1, i + 1);
+           j++)
+        for (int k = 0; k < 12; k++)
+          window[k] += chords[j][k] * (j == i ? 2.f : 1.f);
+      harmonic.push_back(inferHarmony(window));
     }
     return !cancel && peak > 1.e-6f && !chords.empty();
   }
@@ -127,6 +204,25 @@ struct MusicMap {
         m.notes[h] += c[h];
     }
     float join = resolve(chord(z - 14), chord(a + 7));
+    float resolution = 0, stability = 0;
+    if (!harmonic.empty()) {
+      auto frame = [&](int i) {
+        return harmonic[size_t(jlimit(0, int(harmonic.size()) - 1, i / 10))];
+      };
+      auto first = frame(a + 7);
+      resolution = cadence(frame(z - 14), first);
+      for (int k = 0; k < 8; k++) {
+        int start = a + k * duration / 8;
+        auto h = frame(start + duration / 16);
+        auto h2 = frame(start + duration / 12);
+        if (h.root == h2.root)
+          stability += jmin(h.confidence, h2.confidence) / 8;
+        m.harmony[k] = likeness(chord(start + duration / 16), chord(a + 7));
+      }
+    }
+    // Penalise an attack split between the tail and the next downbeat.
+    float split = jlimit(
+        0.f, 1.f, (avg(z - 3, 3) - avg(z - 12, 7)) / (prior + last + scale));
     float cut = jlimit(0.f, 1.f, (last - prior) / (last + prior + scale));
     float movement = jmin(1.f, contrast / (mean + scale) * 2);
     float startBeat = 0;
@@ -137,7 +233,8 @@ struct MusicMap {
     }
     m.merit =
         (.22f * attack + .16f * release + .2f * join + .2f * coverage / 32 +
-         .10f * movement + .12f * startBeat - .16f * cut) *
+         .10f * movement + .12f * startBeat - .16f * cut + .09f * resolution +
+         .05f * stability - .09f * split) *
         jmin(1.f, mean / (scale * 64));
     return m;
   }
@@ -159,7 +256,8 @@ struct MusicMap {
       if (variation)
         score += .11f * random.nextFloat();
       if (reference)
-        score = .36f * score + .43f * likeness(reference->notes, m.notes) +
+        score = .36f * score + .31f * likeness(reference->notes, m.notes) +
+                .12f * likeness(reference->harmony, m.harmony) +
                 .21f * likeness(reference->dynamics, m.dynamics);
       if (prior) {
         float overlap = 0;
@@ -229,13 +327,10 @@ Ptr arrangeBlocks(const Buf &source, int code) {
       if (y - x < z - a)
         out->setSample(c, z - 1, source.getSample(c, y - 1));
     }
-    if (!i || order[i - 1] + 1 != order[i]) {
-      if (i)
-        out->applyGainRamp(a - 128, 128, 1, 0);
-      out->applyGainRamp(a, 128, 0, 1);
-    }
+    if (i && order[i - 1] + 1 != order[i])
+      blendCut(*out, a);
   }
-  out->applyGainRamp(n - 128, 128, 1, 0);
+  edgeFade(*out, 128);
   return out;
 }
 // Score joins including the wrap back to the first block. The manual

@@ -1,4 +1,4 @@
-# Pruebas de LOOPS MAKER 3.4.0
+# Pruebas de LOOPS MAKER 3.5.0
 
 Pruebas locales en Windows x64, compilación Release, con los procesadores y editores de instrumento y efecto en ejecutables independientes.
 
@@ -21,5 +21,12 @@ Pruebas locales en Windows x64, compilación Release, con los procesadores y edi
 - Capturas de la interfaz en español e inglés.
 
 - Carga de los dos binarios VST3 en Pedalboard 0.9.26. Paso de audio estéreo por el efecto, restauración de una toma y respuesta del instrumento a las notas 60, 64, 67 y 71 con silencio previo al disparo.
+
+- Restauración de un lote de 20 tomas con comparación de los datos de audio, mapa de cortes, tonalidades y favoritos. Una copia truncada conserva el lote que estaba abierto.
+- Comparación entre repetición y estiramiento al pasar de seis a ocho compases. Restauración de esa edición y recuperación posterior del original de seis.
+- Prueba de clasificación de una cadencia dominante-tónica, rechazo de cromas uniformes y comprobación de las seis opciones rápidas de 3 a 4.
+- Sobre una señal sintética con un salto de 1,4, la diferencia máxima entre muestras tras el suavizado fue de 0,0121. La prueba no cuantifica la percepción de artefactos en grabaciones reales.
+
+- Comprobación de tamaños del transporte, márgenes de ocho píxeles lógicos y alineación de los dos controles de exportación con el área de arrastre. El área visible de arrastre y su detección comparten el mismo rectángulo.
 
 Queda por validar en FL Studio la recepción del arrastre múltiple, la interacción con el transporte real y la reapertura del proyecto. Las pruebas no miden la calidad artística ni garantizan una separación sin residuos. El audio de prueba es privado.
