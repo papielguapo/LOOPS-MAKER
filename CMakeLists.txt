@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LoopsMaker VERSION 3.0.0 LANGUAGES C CXX)
+project(LoopsMaker VERSION 3.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(JUCE_DIR "$ENV{USERPROFILE}/Documents/juce-9.0.4/JUCE" CACHE PATH "JUCE")
 add_subdirectory("${JUCE_DIR}" juce)

@@ -26,9 +26,9 @@ class Routing(unittest.TestCase):
                 sf.write(folder/"input.wav", signal, rate, subtype="FLOAT")
                 sub = folder/"melodías y voz"
                 melodies.separate(folder/"input.wav",sub,.1,.9)
-                self.assertEqual(len(list(sub.glob("*.wav"))),2)
-                for name, gain in [("sin",.4),("con",.6)]:
-                    a, sr = sf.read(sub/("Melodia "+name+" voz.wav"))
+                self.assertEqual(len(list(sub.glob("*.wav"))),3)
+                for name, gain in [("sin",.4),("con",.6),("solo",.2)]:
+                    a, sr = sf.read(sub/("Voz.wav" if name=="solo" else "Melodia "+name+" voz.wav"))
                     self.assertEqual(sr,44100)
                     self.assertEqual(a.shape,(round(duration*.8*44100),2))
                     ref = gain*.5*np.sin((np.arange(len(a))/44100+duration*.1)*2*np.pi*220)

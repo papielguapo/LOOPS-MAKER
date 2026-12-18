@@ -1,0 +1,24 @@
+LOOPS MAKER 3.1 | papielguapo
+
+¿Solo quieres usar el sample?
+Pide el WAV exportado. Arrástralo a tu DAW. No necesitas instalar LOOPS MAKER.
+Usa el BPM del loop si quieres que coincida con la cuadrícula.
+
+¿Quieres crear tus propios loops?
+1. Usa Windows x64 y un DAW compatible con VST3 de 64 bits.
+   Si falta el runtime de Microsoft Visual C++ v14 x64, instálalo desde Microsoft.
+   https://learn.microsoft.com/es-es/cpp/windows/latest-supported-vc-redist?view=msvc-170
+2. Cierra el DAW y extrae el ZIP. Copia las carpetas .vst3 completas a
+   C:\Program Files\Common Files\VST3
+3. Vuelve a buscar plugins en el DAW. Usa Instrument para tocar con MIDI.
+   En FL Studio ve a Options > Manage plugins > Find installed plugins.
+4. Pulsa Escuchar original y arrastra los extremos verdes del tramo elegido.
+   Elige Sin IA y pulsa Sacar loops. Usa Escuchar o entra en Banco.
+   Key de salida se aplica a nuevas tomas. Pulsa la tonalidad junto a Arrastrar WAV
+   para cambiar solo la toma que escuchas. Original revierte ese cambio.
+
+¿Quieres separar la voz o la melodía?
+Instala Python 3.13 x64 con el lanzador py. Mantén juntos Instalar-IA.ps1 y
+melodies.py. Abre PowerShell en la carpeta extraída y ejecuta .\Instalar-IA.ps1
+El instalador descarga el modelo y las dependencias con Internet.
+La separación se ejecuta en CPU en tu equipo.

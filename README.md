@@ -1,26 +1,28 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.0.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.1.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases sin añadir batería ni 808.
 
 [Descargar para Windows x64](https://github.com/papielguapo/LOOPS-MAKER/releases/latest/download/LOOPS-MAKER-Windows-x64.zip) · [Instalación](#instalación-en-fl-studio) · [Pruebas](AUDITORIA.md)
 
-![Lote con dos favoritas protegidas y tres tomas en la papelera](docs/lote.png)
+![Crear con el selector de tonalidad de salida](docs/loops.png)
 
-## Prueba rápida con 20 loops
+[Guía de instalación y envío de samples](LEEME.txt)
 
-1. **Crear** · Abre un tema y arrastra los extremos verdes para acotar un fragmento de 20 a 30 segundos. Si usas Sync, pulsa Play en el DAW para enviar el tempo.
-2. **Elige el sonido** · Prueba Melodía sola, Atlanta oscuro, 4 compases y 20 loops. Con voz conserva también la pista vocal. Sin IA usa la mezcla original, que puede incluir bajo y batería.
-3. **Separar y sacar loops** · Si la separación ya está lista, pulsa Sacar loops. A partir de cuatro tomas, se abre Lote automáticamente.
-4. **Escucha y decide** · Pulsa el número para escuchar, ★ para guardar y × para apartar. Escuchar siguiente avanza sin regenerar. Rehacer uno cambia solo la toma seleccionada y reinicia sus cortes. Mantiene el tempo y la duración del lote.
-5. **Favoritas** · Recorre tu selección con Siguiente favorita. Arrastra una tarjeta individual o usa Arrastrar favoritos al DAW. Si el host rechaza varios archivos, usa Exportar favoritos.
+## Crear
 
-La estrella protege frente a descartar y rehacer. Quitarla desprotege el loop y conserva la copia guardada en disco. La Papelera permite recuperar una toma con + o restaurar todas mientras sigas en el lote. Siempre queda una activa. Exportar activas omite la papelera.
+1. Arrastra una canción. Pulsa **Escuchar original** para oír el tramo en bucle o haz clic en la onda superior para saltar a un punto. Arrastra los extremos verdes para elegir el inicio y el final. Si haces clic fuera del tramo puedes explorar el resto de la canción sin cambiar la selección. **Todo** recupera la canción completa.
+2. Deja **Sin IA** para trabajar con la mezcla. El menú permite extraer **Melodía**, **Melodía + voz** o **Solo voz**. La separación se ejecuta al generar.
+3. Elige compases, cantidad de loops y, si quieres, una **Key de salida**. Pulsa **Sacar loops** y después **Escuchar**. Las flechas cambian de toma. Arrastra el WAV al Playlist cuando encuentres algo que te guste.
 
-**Afinidad** orienta la primera escucha. El algoritmo analiza continuidad, ataques, energía, contenido tonal y el empalme entre final e inicio. También intenta evitar tomas muy parecidas. La cifra no mide el gusto musical ni determina un orden estricto.
+## Banco
 
-![Selección de origen y estilo](docs/loops.png)
+![Banco con favoritas y papelera](docs/lote.png)
+
+Pulsa el número para escuchar. La estrella guarda y protege. La cruz aparta una toma y el signo + de la papelera la recupera. **Rehacer uno** sustituye solo la toma seleccionada y reinicia sus cortes. Siempre queda una toma activa.
+
+Filtra por **Favoritas** para comparar con **Siguiente favorita**. Arrastra una tarjeta individual o usa **Arrastrar favoritos al DAW**. Si el host rechaza varios archivos, usa **Exportar favoritos**. Exportar activas omite la papelera.
 
 ## Qué cambia cada estilo
 
@@ -31,11 +33,17 @@ La estrella protege frente a descartar y rehacer. Quitarla desprotege el loop y 
 | Cortes rápidos | −2 | 10 % | 4 | Frases breves para crear movimiento |
 | Textura inversa | −5 | 100 % | 2 | Cada mitad de compás se escucha al revés |
 
-Los estilos conservan el número de loops y los compases. Reinician Stretch al 100 % y ajustan también la variación y la reducción espectral. Esta última se desactiva al usar una melodía separada para no filtrarla dos veces. **Ajustes** permite editar cada valor. En Banco encontrarás Stretch y los presets.
+Los estilos conservan el número de loops y los compases. Reinician Stretch al 100 % y ajustan también la variación y la reducción espectral. Esta última se desactiva al usar una melodía separada para no filtrarla dos veces. Edita los controles en Crear. Encontrarás Stretch y los presets personales en Banco → Mis guardados.
 
 ## BPM y Key
 
-Con **Sync** activo el plugin sigue el último BPM que recibe del proyecto al generar. Si no llega el tempo, pulsa Play. Desactiva Sync y haz doble clic en BPM para introducir un valor de 40 a 240 con dos decimales. Haz doble clic en **Key / Referencia** y escribe Am, F# menor, Db mayor o un guion para borrar. Es una referencia local guardada en el proyecto. No se modifica la tonalidad global, el tempo de FL Studio ni el tono del sample al escribir una referencia. La tonalidad junto a los favoritos es una estimación del audio de cada loop.
+**Sync** toma el BPM del proyecto al generar. Si no llega el tempo, pulsa Play. Desactiva Sync y haz doble clic en BPM para introducir un valor de 40 a 240.
+
+**Para cambiar una toma del lote**, púlsala en Banco y abre el menú de tonalidad junto a Arrastrar WAV. Elige otra nota dentro del mismo modo mayor o menor. Conserva el ritmo, los cortes y las demás tomas. Cada cambio parte del mismo audio para evitar degradación. Original revierte la transposición durante el lote. El WAV exportado y el arrastre usan la versión que escuchas. Si ya era favorita, guarda otra copia en Mis guardados para conservar el cambio.
+
+**Key de salida** ofrece 12 tonalidades mayores y 12 menores. En **Libre** se aplica el control Semitonos. Si eliges una escala, el plugin estima la tonalidad de cada loop una vez montados los cortes y la transpone con el menor desplazamiento posible al generar o rehacer. Mantiene el tempo y la duración. Las tomas existentes y el proyecto del DAW no cambian.
+
+Si los modos difieren, usa la relativa que comparte las mismas notas. Por ejemplo, si pides La menor para una frase en Do mayor, conserva Do mayor. No reescribe acordes. La etiqueta de cada toma muestra la tonalidad estimada con la transposición aplicada. La detección puede fallar en voces aisladas o audio ambiguo. Si no detecta tono, conserva el original. Al abrir proyectos anteriores la antigua referencia pasa a Libre para evitar transposiciones accidentales.
 
 ![Instrumento con piano de chops](docs/instrument.png)
 
@@ -60,13 +68,7 @@ Las 12 zonas sobre la onda muestran la tecla que dispara cada corte y su número
 
 Auto e Iguales reinician las ediciones. Cada loop mantiene sus marcas mientras está en el lote. Al guardar un proyecto con el instrumento, solo se conserva el audio y el mapa de la toma seleccionada. Rehacer una toma reinicia sus cortes. La edición del mapa MIDI no modifica el WAV del loop completo. Para capturar tu interpretación, grábala o renderízala en el DAW.
 
-## FX
-
-![Efectos de la toma](docs/rack.png)
-
-Half Time mezcla la primera mitad a media velocidad. Vinilo, Cinta y Wow colorean el sonido. Reverb añade espacio, Delay repite a 3/16, Filtro modifica el timbre y Estéreo ajusta la amplitud espacial. Pulsa **Aplicar FX** y compara con **Original**. Para neutralizar los controles pulsa **A cero** y aplica de nuevo. El WAV usa la versión activa.
-
-## Banco
+## Mis guardados
 
 ![Banco de tomas y presets](docs/banco.png)
 
@@ -76,13 +78,21 @@ Half Time mezcla la primera mitad a media velocidad. Vinilo, Cinta y Wow colorea
 
 **Biblioteca.** Escribe un nombre y pulsa Guardar. Mis presets recupera los ocho ajustes, Stretch y el enlace al tempo. Se crean archivos XML en %APPDATA%/papielguapo/LOOPS MAKER/Presets. Los presets no contienen audio. Si repites un nombre se guarda otra copia.
 
-**Separación local.** Para activar esta función en un equipo nuevo instala Python 3.13 x64 con el lanzador py. Desde PowerShell ejecuta el script Instalar-IA.ps1 incluido junto a melodies.py. Descarga HTDemucs (304 MB) y las dependencias en %LOCALAPPDATA%/papielguapo/LoopsMaker. Verifica el SHA-256 del modelo. Los VST3 funcionan sin instalar este módulo para todas las demás tareas.
+La escucha del original usa una copia estéreo de hasta 64 MiB. En archivos largos puede bajar la resolución de escucha. La generación usa el archivo de origen o la separación de IA.
 
-El modelo calcula cuatro pistas y compone solo dos salidas. Se utiliza la pista instrumental residual del modelo, sola o con voz. No se suman los canales de bajo ni de batería. La separación puede dejar filtraciones, acordes y otros instrumentos. No garantiza una melodía solista. La calidad depende de la mezcla. El audio se procesa localmente en CPU y un archivo largo puede tardar varios minutos. Si falla la lectura, prueba con un WAV.
+## IA opcional
+
+Si actualizas desde una versión anterior con IA, sustituye melodies.py en %LOCALAPPDATA%/papielguapo/LoopsMaker por el del ZIP para habilitar las tres salidas.
+
+ Para activar esta función en un equipo nuevo instala Python 3.13 x64 con el lanzador py. Desde PowerShell ejecuta el script Instalar-IA.ps1 incluido junto a melodies.py. Descarga HTDemucs (304 MB) y las dependencias en %LOCALAPPDATA%/papielguapo/LoopsMaker. Verifica el SHA-256 del modelo. Los VST3 funcionan sin instalar este módulo para todas las demás tareas.
+
+El modelo calcula cuatro pistas y ofrece tres salidas. Solo voz utiliza la pista vocal aislada. Melodía utiliza la pista instrumental residual, sola o con voz. No se suman los canales de bajo ni de batería. La separación puede dejar filtraciones, acordes y otros instrumentos. No garantiza una melodía solista. La calidad depende de la mezcla. El audio se procesa localmente en CPU y un archivo largo puede tardar varios minutos. Si falla la lectura, prueba con un WAV.
 
 La IA funciona con [HTDemucs convertido a ONNX por smank](https://huggingface.co/smank/htdemucs-onnx), basado en Demucs de Meta y la adaptación de Mixxx. El tiempo y el tono usan [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) y [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear). Sus licencias MIT acompañan al código y a la descarga.
 
 ## Instalación en FL Studio
+
+En Windows x64 se necesita el [runtime de Microsoft Visual C++ v14 x64](https://learn.microsoft.com/es-es/cpp/windows/latest-supported-vc-redist?view=msvc-170). Si compartes el WAV exportado, quien lo reciba solo necesita un reproductor o un editor de audio.
 
 1. Cierra el DAW y extrae el ZIP de la versión para Windows.
 2. Copia las carpetas completas **LOOPS MAKER.vst3** y **LOOPS MAKER Instrument.vst3** en **C:\Program Files\Common Files\VST3**. Conserva la carpeta Contents.

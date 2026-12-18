@@ -16,7 +16,7 @@ def separate(src, folder, left, right):
     session = ort.InferenceSession(str(model), opt, providers=["CPUExecutionProvider"])
     size = 343980
     overlap = 44100
-    names = ["Melodia sin voz", "Melodia con voz"]
+    names = ["Melodia sin voz", "Melodia con voz","Voz"]
     from contextlib import ExitStack
     with ExitStack() as stack:
         audio = stack.enter_context(sf.SoundFile(src))
@@ -38,7 +38,7 @@ def separate(src, folder, left, right):
             y = session.run(None,{session.get_inputs()[0].name:data})[0][0]
             assert y.shape == (4,2,size) and np.isfinite(y).all()
             # Demucs order: drums, bass, other, vocals. Never mix in the residual.
-            y = np.stack((y[2], y[2]+y[3]))
+            y = np.stack((y[2], y[2]+y[3], y[3]))
             if tail is not None:
                 ramp = np.linspace(0,1,overlap,dtype=np.float32)
                 y[:,:,:overlap] = tail*(1-ramp)+y[:,:,:overlap]*ramp
