@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.7.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.8.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases de origen y hasta 16 de salida sin añadir batería ni 808.
 
@@ -9,6 +9,14 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 ![Crear con el selector de tonalidad de salida](docs/loops.png)
 
 [Guía de instalación y envío de samples](LEEME.txt)
+
+## Novedades de 3.8
+
+- En **Patrones**, mantén Mayús al pulsar una propuesta. La preescucha y la aplicación usan el mismo motor, con los cambios de semitonos y modo de la toma. Al soltar recuperas la posición que tenías. La ganancia de audición y el metrónomo siguen siendo exclusivos de la escucha.
+- El dado ordena variaciones según la continuidad de las notas, la energía y el enlace del final con el inicio. La puntuación guía la elección, sin garantizar la calidad de cada unión.
+- Las versiones creadas en Studio y las tomas procesadas con efectos usan el audio editado como nueva base de composición. Para una versión de 16 compases se usan ocho bloques de dos compases. La versión anterior del lote permanece disponible al crear una copia.
+- **Studio → Escucha → Ajustar lote** cambia la duración sin volver a elegir fragmentos. Reajusta las marcas de Piano y conserva la afinación mediante estiramiento. Con Sync, **Ajustar BPM al parar el DAW** es opcional. Requiere la ventana abierta, la escucha detenida y un tempo estable alrededor de un segundo y medio. Evita encadenar muchos estiramientos, especialmente con voces. El proceso descarta la comparación de efectos A/B y el deshacer de cortes. Los archivos ya exportados se conservan.
+- El historial verifica el archivo escrito. Si falla la copia previa a una generación o ajuste de BPM, se interrumpe esa operación y se conserva el lote. Al guardar con 3.8, conserva una copia del proyecto anterior si quieres volver a una versión antigua.
 
 ## Studio · guía rápida
 
@@ -28,14 +36,14 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 ### Transformar sin perder la toma
 
 - **Patrones rápidos** ofrece Natural, Hook, Bounce y Progressive. El porcentaje de creatividad cambia la probabilidad de reutilizar un compás anterior en **Crear variación**. Si quieres el orden original, usa Natural.
-- En **Patrones**, pulsa una letra y **Editar en una copia**. Puedes invertir, transponer, alterar el nivel, fundir, silenciar o sustituir ese compás. También puedes soltar un archivo sobre una casilla o su zona en la onda. Las transformaciones se imprimen en una toma adicional. Guarda un WAV antes de volver a componer desde la base de una toma estirada.
+- En **Patrones**, pulsa una letra y **Editar en una copia**. Puedes invertir, transponer, alterar el nivel, fundir, silenciar o sustituir ese compás. También puedes soltar un archivo sobre una casilla o su zona en la onda. Las transformaciones se imprimen en una toma adicional. Al reordenar una copia se parte del resultado editado.
 - **Crear versiones** permite combinar archivos alternando compases, superponer tomas o transferir la dinámica de una toma a otra. El plugin estima el tono y ajusta la duración. La duración de cada nueva toma coincide con la original. Las versiones Intro, Estribillo, Verso, Puente y Final emplean ajustes de filtro, nivel y tono. Evolution crea cuatro variaciones. Son puntos de partida para un arreglo.
 - **Editar en una copia** incluye intercambio estéreo, recorte de silencios, velocidad, afinación en pasos de 10 cents y fundidos. A media velocidad se oye la primera mitad, al doble se repite dos veces. **Vinilo** combina oscilación de velocidad, saturación, ruido y filtro. Ajusta cada parámetro y pulsa Crear versión vinilo.
 - **Piano** incluye teclado mono o polifónico, ataque y final suaves, ajuste de los cortes a la escala estimada y creación de una secuencia MIDI con pequeñas variaciones temporales. Arrastrar secuencia MIDI usa el mapa de cortes actual.
 
 ### Atajos y archivos
 
-Con el foco en el plugin, usa Espacio para reproducir, flechas para navegar, F para favorito, Supr para descartar, R para rehacer una toma y 1–9 para elegirla. Ctrl+Z y Ctrl+Y alternan el último cambio de composición. El DAW puede capturar estas teclas. Al mover los extremos del original, Mayús ajusta a compases estimados y Alt busca un ataque cercano.
+Con el foco en el plugin, usa Espacio para reproducir, flechas para navegar, F para favorito, Supr para descartar, R para rehacer una toma y 1–9 para elegirla. En Patrones, Ctrl+Z deshace y Ctrl+Y rehace hasta 32 cambios de orden por toma. Estas pilas son temporales y se reinician al procesar una nueva base. En Crear se mantiene la alternancia de un cambio. El DAW puede capturar estas teclas. Al mover los extremos del original, Mayús ajusta a compases estimados y Alt busca un ataque cercano.
 
 **Studio → Exportar** guarda MIDI de acordes, WAV flotante de 32 bits y sonidos por ataque en Música/LOOPS MAKER/Studio. Los sonidos son fragmentos de la toma, que pueden contener varios instrumentos. El arrastre normal sigue generando WAV de 24 bits.
 
@@ -94,9 +102,9 @@ En **Crear** eliges una estructura para todo el próximo lote. En **Banco → Pa
 2. Pulsa **Estirar** para prolongar el sonido conservando el tono o **Repetir** para volver a disparar el fragmento. Si no elegiste una duración mayor, el plugin pasa a la siguiente. **Salida** permite escoger la duración directamente.
 3. Pulsa una letra para sustituirla o elige **Estirar anterior**. Arrastra entre casillas para intercambiarlas. Arrastra desde el borde derecho para ocupar más compases, reemplazando las casillas que cubras.
 4. Usa el clic derecho para fijar un bloque. Abre **Variaciones** en Crear o pulsa el dado en Patrones. Se ofrecen hasta cuatro alternativas distintas, según lo que dejen libre los candados. El dado cambia las propuestas. Pulsa una para escucharla en Patrones.
-5. **Deshacer** alterna entre los dos últimos estados. **Original** devuelve la toma a su estructura de origen y quita los candados. Arrastra la onda grande al DAW para guardar el resultado como WAV.
+5. **Deshacer** y **Rehacer** recorren los órdenes recientes de la toma en Patrones. **Original** devuelve la toma a su estructura de origen y quita los candados. Arrastra la onda grande al DAW para guardar el resultado como WAV.
 
-La edición libre está siempre disponible en las casillas. Los cambios de Crear se oyen al generar. En Patrones se reproducen al terminar el procesamiento. Si aplicas efectos, exporta la versión que te guste antes de cambiar de patrón. El arreglo se reconstruye desde la base.
+La edición libre está siempre disponible en las casillas. Los cambios de Crear se oyen al generar. En Patrones se reproducen al terminar el procesamiento. Al cambiar de patrón se conserva el audio procesado como base y se cierra la comparación de efectos.
 
 ## Elegir una frase
 

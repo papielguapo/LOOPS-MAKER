@@ -948,6 +948,8 @@ public:
     Phrasing phrasing;
     Ptr original;
     int64 form = -1, previousForm = -100;
+    int nativeBars = 0;
+    std::vector<int64> past, future;
     int locks = 0;
     float gain = .75f;
     String baseNote;
@@ -966,17 +968,38 @@ public:
     m.gain = gain;
     m.baseNote = keys[i];
   }
+  int nativeBars(int i) const {
+    return mixState[i].nativeBars ? mixState[i].nativeBars : used.v[1];
+  }
+  int letters(int i) const { return jmin(8, nativeBars(i)); }
+  void bake(int i, int bars) {
+    auto &m = mixState[i];
+    m.nativeBars = bars;
+    m.form = -1;
+    m.original.reset();
+    m.previousForm = -100;
+    m.past.clear();
+    m.future.clear();
+    m.phrasing.raw.reset();m.phrasing.three.reset();m.phrasing.layout=0;
+    untuned[i] = {};
+    if (bars == 16)
+      for (int k = 0; k < 16; k += 2)
+        if (m.locks & (3 << k))
+          m.locks |= 3 << k;
+  }
   int takeBars(int i) const {
     auto code = mixState[i].form;
     return code >= BarSequence::tag ? BarSequence::decode(code).count
-                                    : used.v[1];
+                                    : nativeBars(i);
   }
   BarSequence sequence(int i) const {
     auto &m = mixState[i];
     if (m.form >= BarSequence::tag)
       return BarSequence::decode(m.form);
     BarSequence q;
-    q.count = used.v[1];
+    q.count = nativeBars(i);
+    if (q.count == 16)
+      return BarSequence::recipe(8, 16);
     if (q.count == 4 && m.form >= 0) {
       auto a = orderOf(int(m.form));
       for (int j = 0; j < 4; j++)
@@ -990,7 +1013,42 @@ public:
         q.bar[j] = barAt(m.form >= eightFlag ? m.form : expandPairs(m.form), j);
     return q;
   }
-  void tryForm(int64 code) {
+  struct PatternRender {
+    Ptr audio, plain;
+    float gain;
+  };
+  static PatternRender renderPattern(Ptr input, int sourceBars, int length,
+                                     int64 code, const Phrasing &plan,
+                                     int shift, int modeKey) {
+    const bool flexible = code >= BarSequence::tag;
+    auto q = flexible ? BarSequence::decode(code) : BarSequence{};
+    auto b = flexible     ? assembleBars(*input, sourceBars, q, length)
+             : code == -1 ? input
+             : plan.three ? arrangeFour(*plan.three, int(-1 - code),
+                                        input->getNumSamples(), plan.pitch)
+                          : arrangeBlocks(*input, int(code));
+    auto plain = b;
+    if (shift || modeKey) {
+      b = std::make_shared<Buf>();
+      b->makeCopyOf(*plain);
+      stretchPhrase(*b, b->getNumSamples(), shift, modeKey);
+      lab::finish(*b);
+    }
+    if (plan.three && code != -1)
+      b->applyGain(jmin(
+          6.f, .86f / jmax(.00001f, b->getMagnitude(0, b->getNumSamples()))));
+    return {b, plain, auditionGain(*b)};
+  }
+  void navigatePattern(bool redo) {
+    ScopedLock l(lock);
+    if (busy || loops.empty())
+      return;
+    auto &m = mixState[selected];
+    auto &stack = redo ? m.future : m.past;
+    if (!stack.empty())
+      tryForm(stack.back(), redo ? 1 : -1);
+  }
+  void tryForm(int64 code, int direction = 0) {
     ScopedLock l(lock);
     if (busy || loops.empty() || dropped[selected])
       return;
@@ -1007,7 +1065,7 @@ public:
         if (k > 2)
           return;
     bool flexible = code >= BarSequence::tag;
-    int sourceBars = used.v[1];
+    int sourceBars = letters(i);
     if (flexible && !BarSequence::decode(code).valid(sourceBars))
       return;
     int length =
@@ -1026,30 +1084,15 @@ public:
     msg = String::fromUTF8("Preparando patrón...");
     auto name = keys[i];
     int shift = untuned[i].delta, modeKey = untuned[i].modeKey;
-    pool.addJob([this, i, code, input, plan, name, shift, modeKey, flexible,
-                 length, sourceBars] {
-      auto b =
-          flexible ? assembleBars(*input, sourceBars, BarSequence::decode(code),
-                                  length)
-          : code == -1
-              ? input
-              : (plan.three ? arrangeFour(*plan.three, -1 - code,
-                                          input->getNumSamples(), plan.pitch)
-                            : arrangeBlocks(*input, code));
-      auto unpitched = b;
-      if (shift || modeKey) {
-        b = std::make_shared<Buf>();
-        b->makeCopyOf(*unpitched);
-        stretchPhrase(*b, b->getNumSamples(), shift, modeKey);
-        b->applyGainRamp(0, 128, 0, 1);
-        b->applyGainRamp(b->getNumSamples() - 128, 128, 1, 0);
-      }
-      if ((plan.three || shift) && code != -1)
-        b->applyGain(jmin(
-            6.f, .86f / jmax(.00001f, b->getMagnitude(0, b->getNumSamples()))));
-      float gain = auditionGain(*b);
+    cancelPreview();
+    auto generation = batchID;
+    pool.addJob([this, i, code, input, plan, name, shift, modeKey, length,
+                 sourceBars, direction, generation] {
+      auto [b, unpitched, gain] =
+          renderPattern(input, sourceBars, length, code, plan, shift, modeKey);
       ScopedLock l(lock);
-      if (!cancel && i < int(loops.size()) && mixState[i].original == input) {
+      if (!cancel && generation == batchID && i < int(loops.size()) &&
+          mixState[i].original == input) {
         auto &m = mixState[i];
         auto oldSize = loops[i]->getNumSamples(), newSize = b->getNumSamples();
         if (newSize != oldSize) {
@@ -1064,6 +1107,17 @@ public:
         }
         m.dry.reset();
         m.wet.reset();
+        if (direction == 0)
+          m.future.clear();
+        auto &from = direction < 0 ? m.past : m.future;
+        if (direction && !from.empty())
+          from.pop_back();
+        auto &to = direction < 0 ? m.future : m.past;
+        if (code != m.form) {
+          if (to.size() >= 32)
+            to.erase(to.begin());
+          to.push_back(m.form);
+        }
         m.previousForm = m.form;
         m.form = code;
         m.gain = gain;
@@ -1103,6 +1157,7 @@ public:
     ScopedLock l(lock);
     if (busy || index < 0 || index >= int(loops.size()) || dropped[index])
       return;
+    cancelPreview();
     auto base = untuned[index];
     if (!base.audio)
       base = {loops[index], keys[index]};
@@ -1119,6 +1174,7 @@ public:
     base.modeKey = modeKey;
     if (delta == 0 && !modeKey) {
       loops[index] = base.audio;
+      mixState[index].gain = auditionGain(*base.audio);
       keys[index] = base.key;
       untuned[index] = {};
       msg = dest && dest != src ? "Escala relativa: " + base.key
@@ -1143,6 +1199,7 @@ public:
       if (!cancel && index < int(loops.size())) {
         untuned[index] = base;
         loops[index] = b;
+        mixState[index].gain = auditionGain(*b);
         keys[index] = src <= 0 ? base.key
                                : nameKey((src - 1 + delta + 12) % 12 + 1 +
                                          (dest > 12 ? 12 : 0));
@@ -1281,11 +1338,8 @@ public:
         dryKeys[i] = keys[i];
       wetKeys[i] = key;
       auto &mix = mixState[i];
-      if (mix.form < BarSequence::tag) {
-        mix.original.reset();
-        mix.form = -1;
-        mix.previousForm = -100;
-      }
+      bake(i, takeBars(i));
+      mix.gain = auditionGain(*b);
       mix.dry = dry;
       mix.wet = b;
       mix.rack = amounts;
@@ -1302,13 +1356,10 @@ public:
     auto &m = mixState[selected];
     if (busy || loops.empty() || !m.wet)
       return;
-    if (m.form < BarSequence::tag) {
-      m.original.reset();
-      m.form = -1;
-      m.previousForm = -100;
-    }
+    bake(selected, takeBars(selected));
     m.bypass = !m.bypass;
     loops[selected] = m.bypass ? m.dry : m.wet;
+    m.gain = auditionGain(*loops[selected]);
     keys[selected] = m.bypass ? dryKeys[selected] : wetKeys[selected];
     msg = m.bypass ? "Original activo" : "Efectos activos";
   }
@@ -1743,9 +1794,13 @@ public:
     cancel = false;
     msg = "Analizando...";
     pool.addJob([this, s = next, scan, source = sourceID(),
-                 backup = historyOn && !scan]() mutable {
-      if (backup)
-        checkpoint();
+                 backup = historyOn && !scan && !loops.empty()]() mutable {
+      if (backup && !checkpoint()) {
+        ScopedLock g(lock);
+        msg = String::fromUTF8("No se guardó el historial. Lote intacto.");
+        busy = false;
+        return;
+      }
       AudioFormatManager fm;
       fm.registerBasicFormats();
       std::unique_ptr<AudioFormatReader> reader(
@@ -2270,7 +2325,7 @@ public:
       rt.map = chops[selected];
       rt.click = clickOn;
       rt.bars = jlimit(1, 16, takeBars(selected));
-      rt.gain = mixState[selected].gain;
+      rt.gain = patternPreview ? previewGain : mixState[selected].gain;
       rt.whole = whole;
       rt.left = cfg.left;
       rt.right = cfg.right;
@@ -2326,7 +2381,7 @@ public:
     int source = 0, quality = 0;
     bool star = false, removed = false;
     int64 form = -1;
-    int locks = 0, shift = 0, mode = 0;
+    int locks = 0, shift = 0, mode = 0, nativeBars = 0;
     Ptr original, plain;
     String base;
   };
@@ -2353,10 +2408,11 @@ public:
         auto &t = saved.back();
         auto &m = mixState[i];
         t.locks = m.locks;
-        if (m.form >= 0 && m.original) {
-          t.form = m.form;
-          t.original = m.original;
-          t.base = m.baseNote;
+        t.nativeBars = m.nativeBars;
+        if ((m.form >= 0 && m.original) || untuned[i].audio) {
+          t.form = m.form >= 0 ? m.form : -1;
+          t.original = t.form >= 0 ? m.original : nullptr;
+          t.base = untuned[i].audio ? untuned[i].key : m.baseNote;
           t.plain = untuned[i].audio;
           t.mode = untuned[i].modeKey;
           t.shift = untuned[i].delta;
@@ -2376,7 +2432,7 @@ public:
       o.writeDouble(cfg.left);
       o.writeDouble(cfg.right);
       o.writeInt(cfg.stretch);
-      o.writeInt(-360);
+      o.writeInt(-380);
       o.writeInt(projectKey);
       o.writeDouble(manualTempo);
       o.writeInt(sourceID());
@@ -2402,7 +2458,9 @@ public:
       t.cuts.write(out);
       out.writeInt64(t.form);
       out.writeInt(t.locks);
-      if (t.form >= 0) {
+      out.writeInt(t.nativeBars);
+      out.writeBool(t.form >= 0 || t.plain);
+      if (t.form >= 0 || t.plain) {
         out.writeString(t.base);
         out.writeInt(t.mode);
         out.writeInt(t.shift);
@@ -2422,7 +2480,7 @@ public:
     }
     out.writeInt(0x4c4d3335);
   }
-  bool readBatch(MemoryInputStream &in, bool modern) {
+  bool readBatch(MemoryInputStream &in, bool modern, bool extended) {
     if (in.getNumBytesRemaining() < 28)
       return false;
     int count = in.readInt(), index = in.readInt(), slice = in.readInt();
@@ -2449,11 +2507,21 @@ public:
       t.form = modern ? in.readInt64() : in.readInt();
       if (modern)
         t.locks = in.readInt();
-      if (t.form >= 0) {
+      if (extended) {
+        t.nativeBars = in.readInt();
+        if (t.nativeBars < 0 || t.nativeBars > 16 ||
+            (t.nativeBars > 8 && t.nativeBars != 16))
+          return false;
+      }
+      bool extras = extended ? in.readBool() : t.form >= 0;
+      if (t.form >= 0 && !extras)
+        return false;
+      if (extras) {
         if (!modern && bars != 6 && bars != 8)
           return false;
         if (t.form >= BarSequence::tag &&
-            !BarSequence::decode(t.form).valid(bars))
+            !BarSequence::decode(t.form).valid(
+                jmin(8, t.nativeBars ? t.nativeBars : bars)))
           return false;
         t.base = in.readString();
         t.mode = in.readInt();
@@ -2474,7 +2542,7 @@ public:
           if (audioHash(**extra) != expected)
             return false;
         }
-        if (!t.original)
+        if (t.form >= 0 ? !t.original : !t.plain)
           return false;
       }
       auto hash = uint64(in.readInt64());
@@ -2516,6 +2584,7 @@ public:
       m.gain = auditionGain(*t.audio);
       m.quality = t.quality;
       m.form = t.form;
+      m.nativeBars = t.nativeBars;
       m.locks = t.locks;
       m.original = t.original;
       m.baseNote = t.base;
@@ -2560,14 +2629,14 @@ public:
     vocal = false;
     projectKey = 0;
     cfg.pattern = 0;
-    bool modern = false;
+    bool modern = false, extended = false;
     cfg.layout = cfg.locks = 0;
     detectedBpm = 0;
     if (in.getNumBytesRemaining() >= 24) {
       auto pos = in.getPosition();
       auto marker = in.readInt();
       if (marker == -210 || marker == -310 || marker == -330 ||
-          marker == -350 || marker == -360) {
+          marker == -350 || marker == -360 || marker == -380) {
         projectKey = jlimit(0, 24, in.readInt());
         if (marker == -210)
           projectKey = 0;
@@ -2578,7 +2647,8 @@ public:
         ai = src > 0;
         vocal = jlimit(0, 2, src - 1);
         sources[0] = jlimit(0, 3, in.readInt());
-        modern = marker == -360;
+        extended = marker == -380;
+        modern = marker == -360 || extended;
         batch = marker == -350 || modern;
         if (marker == -330 || batch)
           cfg.pattern = jlimit(0, 54, in.readInt());
@@ -2591,7 +2661,7 @@ public:
       } else
         in.setPosition(pos);
     }
-    if (batch && !readBatch(in, modern)) {
+    if (batch && !readBatch(in, modern, extended)) {
       cfg = old;
       projectKey = keyBefore;
       sources[0] = sourceBefore;
@@ -3425,7 +3495,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     if (!visible)
       return;
     ScopedLock l(p.lock);
-    int n = full ? p.used.v[1] : p.cfg.v[1];
+    int n = full ? p.letters(p.selected) : p.cfg.v[1];
     if (n < 1 || n > 8) {
       composer.setVisible(false);
       return;
@@ -3454,7 +3524,10 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
       composer.active = current;
       composer.repaint();
     }
-    composer.canUndo = full ? m.previousForm != -100 : previous != 0;
+    composer.canUndo = full ? !m.past.empty() : previous != 0;
+    composer.canRedo = full && !m.future.empty();
+    if (full && !p.loops.empty() && !p.busy)
+      composer.analyseJoins(m.original ? m.original : p.loops[p.selected], n);
     composer.sync(n, a, full ? m.locks : p.cfg.locks, full, skin.lang.english);
   }
   void setupComposer() {
@@ -3483,12 +3556,13 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
       syncComposer();
       repaint();
     };
+    composer.redo = [this] { p.navigatePattern(true); };
     composer.undo = [this] {
       ScopedLock l(p.lock);
       if (p.busy)
         return;
       if (tabNow == 6)
-        p.tryForm(p.mixState[p.selected].previousForm);
+        p.navigatePattern(false);
       else if (previous)
         composer.edit(BarSequence::decode(previous), prevLocks);
     };
@@ -4089,6 +4163,7 @@ private:
   void timerCallback() override {
     ScopedLock l(p.lock);
     p.recycle();
+    p.checkTempo();
     for (int i = 0; i < 9; i++)
       buttons[i].setEnabled(
           i == 6 ? p.busy.load()
@@ -5514,7 +5589,7 @@ public:
               "Pasa el ratón sobre cada ajuste para ver su función. "
               "   •    Doble clic para restablecer."),
           27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.7"), 714, 600, 181, 14,
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.8"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -6534,6 +6609,114 @@ int runLoopsTest() {
           .isEmpty())
     return 195;
   snap("studio.png");
+  {
+    Plugin probe;
+    MemoryBlock saved;
+    p.getStateInformation(saved);
+    probe.setStateInformation(saved.getData(), int(saved.getSize()));
+    if (probe.loops.size() != 3 || probe.takeBars(1) != 16)
+      return 201;
+    auto wait = [&] {
+      while (probe.busy)
+        Thread::sleep(5);
+    };
+    probe.selectLoop(1, false);
+    auto hash = Plugin::audioHash(*probe.loops[1]);
+    auto q = BarSequence::recipe(8, 16);
+    std::swap(q.bar[2], q.bar[6]);
+    probe.tryForm(q.pack());
+    wait();
+    if (Plugin::audioHash(*probe.mixState[1].original) != hash)
+      return 202;
+    probe.navigatePattern(false);
+    wait();
+    if (Plugin::audioHash(*probe.loops[1]) != hash)
+      return 203;
+    probe.retune(1, 0, 3);
+    wait();
+    probe.cursor = 1234;
+    probe.previewPattern(q);
+    for (int j = 0; j < 2000; j++) {
+      Thread::sleep(5);
+      ScopedLock g(probe.lock);
+      if (probe.patternPreview)
+        break;
+    }
+    Ptr preview;
+    {
+      ScopedLock g(probe.lock);
+      preview = probe.patternPreview;
+    }
+    if (!preview)
+      return 204;
+    probe.cancelPreview();
+    if (probe.cursor != 1234)
+      return 205;
+    probe.tryForm(q.pack());
+    wait();
+    if (Plugin::audioHash(*preview) != Plugin::audioHash(*probe.loops[1]))
+      return 206;
+    auto q2 = q;
+    std::swap(q2.bar[0], q2.bar[4]);
+    probe.tryForm(q2.pack());
+    wait();
+    probe.navigatePattern(false);
+    wait();
+    probe.navigatePattern(false);
+    wait();
+    if (probe.mixState[1].form != -1)
+      return 207;
+    probe.navigatePattern(true);
+    wait();
+    if (probe.sequence(1).pack() != q.pack())
+      return 208;
+    probe.fitTempo(150);
+    wait();
+    if (probe.used.tempo != 150 || probe.loops[1]->getNumSamples() != 1128960 ||
+        probe.chops[1].at[probe.chops[1].count] != 1128960)
+      return 209;
+    struct SimulatedHost : AudioPlayHead {
+      PositionInfo pos;
+      Optional<PositionInfo> getPosition() const override { return pos; }
+    } transport;
+    transport.pos.setIsPlaying(true);
+    transport.pos.setBpm(150.);
+    transport.pos.setPpqPosition(3.95);
+    transport.pos.setPpqPositionOfLastBarStart(0.);
+    probe.setPlayHead(&transport);
+    probe.prepareToPlay(48000, 512);
+    probe.follow = true;
+    Buf bus(2, 512);
+    bus.clear();
+    MidiBuffer midi;
+    probe.selectLoop(1, true);
+    probe.processBlock(bus, midi);
+    probe.selectLoop(0, true);
+    if (probe.selected != 1 || probe.queued != 0)
+      return 211;
+    transport.pos.setPpqPosition(3.98);
+    probe.processBlock(bus, midi);
+    if (probe.selected != 1)
+      return 212;
+    transport.pos.setPpqPosition(4.005);
+    transport.pos.setPpqPositionOfLastBarStart(4.);
+    probe.processBlock(bus, midi);
+    if (probe.selected != 0 || probe.queued != -1 ||
+        std::abs(probe.cursor -
+                 (.005 * 44100 * 60 / 150 + 512. * 44100 / 48000)) > 1)
+      return 213;
+    probe.setPlayHead(nullptr);
+    probe.testStudio = file;
+    probe.historyOn = true;
+    probe.fitTempo(130);
+    wait();
+    if (probe.used.tempo != 150)
+      return 210;
+    std::cout
+        << "Preview / edit parity, undo x2, tempo fit and failed backup OK"
+        << std::endl;
+  }
+
   p.selectLoop(0, true);
   auto initial = p.loops.size();
   p.studio(37, 4, file.getSiblingFile("float-test.wav"));

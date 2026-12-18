@@ -2,6 +2,8 @@
 bool monoKeys = false;
 int attackMs = 2, releaseMs = 4;
 Ptr patternPreview;
+float previewGain = .75f;
+double beforePreview = 0;
 bool wasPlaying = false;
 std::weak_ptr<Buf> analysed;
 StringArray chordNames;
@@ -9,25 +11,32 @@ File testStudio;
 uint64 previewToken = 0;
 void previewPattern(BarSequence q) {
   ScopedLock l(lock);
-  patternPreview.reset();
+  cancelPreview();
   auto token = ++previewToken;
-  if (busy || loops.empty() || !q.valid(used.v[1]) ||
+  if (busy || loops.empty() || !q.valid(letters(selected)) ||
       q.count != takeBars(selected))
     return;
   auto &m = mixState[selected];
-  auto input = m.original ? m.original : loops[selected];
-  int n = loops[selected]->getNumSamples();
-  int source = used.v[1];
+  auto input = m.original && m.form != -1 ? m.original
+               : untuned[selected].audio  ? untuned[selected].audio
+                                          : loops[selected];
+  int n = int(round(44100. * 240 * q.count / used.tempo));
+  int source = letters(selected);
   auto original = loops[selected];
-  pool.addJob([this, token, q, input, n, source, original] {
-    auto b = assembleBars(*input, source, q, n);
+  pool.addJob([this, token, q, input, n, source, original, plan = m.phrasing,
+               shift = untuned[selected].delta,
+               mode = untuned[selected].modeKey] {
+    auto rendered =
+        renderPattern(input, source, n, q.pack(), plan, shift, mode);
     ScopedLock guard(lock);
     if (token != previewToken || loops.empty() || original != loops[selected] ||
         busy)
       return;
     silence();
     wasPlaying = playing;
-    patternPreview = b;
+    beforePreview = cursor;
+    previewGain = rendered.gain;
+    patternPreview = rendered.audio;
     playing = true;
     listening = false;
     cursor = 0;
@@ -36,8 +45,10 @@ void previewPattern(BarSequence q) {
 void cancelPreview() {
   ScopedLock l(lock);
   ++previewToken;
-  if (patternPreview)
+  if (patternPreview) {
     playing = wasPlaying;
+    cursor = beforePreview;
+  }
   patternPreview.reset();
 }
 lab::Vinyl vinyl;
@@ -116,23 +127,37 @@ void smartFind() {
     msg = String(int(zones.size())) + "   /   Smart Find";
   });
 }
-void checkpoint() {
+bool checkpoint() {
   MemoryBlock data;
   getStateInformation(data);
   auto dir = labFolder().getChildFile("History");
   if (dir.createDirectory().failed() ||
       dir.getBytesFreeOnVolume() < int64(data.getSize()) + 268435456)
-    return;
-  auto f = dir.getNonexistentChildFile(
-      Time::getCurrentTime().formatted("%Y%m%d-%H%M%S"), ".lmkbatch");
-  if (f.replaceWithData(data.getData(), data.getSize())) {
-    auto all = dir.findChildFiles(File::findFiles, false, "*.lmkbatch");
-    all.sort();
-    while (all.size() > 5) {
-      all[0].deleteFile();
-      all.remove(0);
-    }
+    return false;
+  auto f =
+      dir.getChildFile(Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" +
+                       Uuid().toString().substring(0, 8) + ".lmkbatch");
+  if (!f.replaceWithData(data.getData(), data.getSize()) ||
+      f.getSize() != int64(data.getSize()))
+    return false;
+  FileInputStream stream(f);
+  std::array<char, 32768> buffer;
+  for (size_t offset = 0; offset < data.getSize();) {
+    int n = int(jmin(buffer.size(), data.getSize() - offset));
+    if (stream.read(buffer.data(), n) != n ||
+        std::memcmp(buffer.data(),
+                    static_cast<const char *>(data.getData()) + offset, n))
+      return false;
+    offset += n;
   }
+  auto all = dir.findChildFiles(File::findFiles, false, "*.lmkbatch");
+  std::sort(all.begin(), all.end(), [](auto &a, auto &b) {
+    return a.getLastModificationTime() < b.getLastModificationTime();
+  });
+  for (int j = 0; j < all.size() - 5; j++)
+    if (all[j] != f)
+      all[j].deleteFile();
+  return true;
 }
 void studio(int id, int block = -1, File other = {}) {
   ScopedLock l(lock);
@@ -274,7 +299,9 @@ void studio(int id, int block = -1, File other = {}) {
         }
       }
       if (id == 74)
-        checkpoint();
+        result = checkpoint()
+                     ? "Historial guardado"
+                     : String::fromUTF8("Error al guardar el historial");
       if (id == 75) {
         auto f = describe(*input);
         ScopedLock g(lock);
@@ -449,11 +476,7 @@ void studio(int id, int block = -1, File other = {}) {
         m.gain = gain;
         m.baseNote = key;
         m.locks = mask;
-        if (bars != src) {
-          m.form = q.pack();
-          m.original = mixState[i].original;
-          m.locks = mask;
-        }
+        bake(k, bars);
         added++;
       }
       if (result.isEmpty())
@@ -463,6 +486,113 @@ void studio(int id, int block = -1, File other = {}) {
     if (initial >= 0 && batchID == gen && !cancel)
       selectLoop(initial, true);
     msg = cancel ? "Cancelado" : result;
+    busy = false;
+  });
+}
+// Tempo changes are rendered off the audio thread, then committed as a single
+// batch.
+bool autoTempo = false;
+double observedTempo = 0;
+int stableTicks = 0;
+double targetTempo() const { return cfg.sync ? host.load() : manualTempo; }
+void checkTempo() {
+  double bpm = targetTempo();
+  if (!autoTempo || !cfg.sync || loops.empty() || busy || rolling || playing ||
+      originalOn || listening || bpm < 30 || bpm > 400 ||
+      std::abs(used.tempo - bpm) < .01) {
+    stableTicks = 0;
+    return;
+  }
+  if (std::abs(observedTempo - bpm) > .005) {
+    observedTempo = bpm;
+    stableTicks = 0;
+  }
+  if (++stableTicks >= 36) {
+    stableTicks = 0;
+    fitTempo(bpm);
+  }
+}
+void fitTempo(double bpm) {
+  ScopedLock l(lock);
+  if (busy || loops.empty() || !(bpm >= 30 && bpm <= 400) ||
+      std::abs(used.tempo - bpm) < .01)
+    return;
+  struct Job {
+    Ptr audio, raw, plain;
+    int bars, base;
+    float gain;
+  };
+  std::vector<Job> jobs;
+  for (int k = 0; k < int(loops.size()); k++) {
+    auto &m = mixState[k];
+    jobs.push_back({loops[k], m.form == -1 ? Ptr{} : m.original,
+                    untuned[k].audio, takeBars(k), nativeBars(k), 0});
+  }
+  cancelPreview();
+  busy = true;
+  cancel = false;
+  msg = "BPM...";
+  pool.addJob([this, jobs = std::move(jobs), bpm, gen = batchID,
+               backup = historyOn]() mutable {
+    if (backup && !checkpoint()) {
+      ScopedLock g(lock);
+      autoTempo = false;
+      busy = false;
+      msg = String::fromUTF8("No se guardó el historial. Lote intacto.");
+      return;
+    }
+    auto fit = [&](Ptr &a, int count) {
+      if (!a || cancel)
+        return;
+      int n = int(round(44100. * 240 * count / bpm));
+      if (a->getNumSamples() == n)
+        return;
+      auto x = lab::part(*a, 0, a->getNumSamples());
+      stretchPhrase(*x, n, 0);
+      lab::finish(*x);
+      a = x;
+    };
+    for (int i = 0; i < int(jobs.size()) && !cancel; i++) {
+      auto &j = jobs[i];
+      fit(j.audio, j.bars);
+      fit(j.raw, j.base);
+      fit(j.plain, j.bars);
+      j.gain = auditionGain(*j.audio);
+      ScopedLock guard(lock);
+      msg = String(bpm, 2) + " BPM   " + String(i + 1) + " / " +
+            String(int(jobs.size()));
+    }
+    ScopedLock guard(lock);
+    if (cancel || batchID != gen || loops.size() != jobs.size()) {
+      autoTempo = false;
+      msg = "Cancelado";
+      busy = false;
+      return;
+    }
+    silence();
+    queued = -1;
+    listening = false;
+    for (int i = 0; i < int(jobs.size()); i++) {
+      auto &j = jobs[i];
+      auto &m = mixState[i];
+      auto &cuts = chops[i];
+      double ratio =
+          double(j.audio->getNumSamples()) / loops[i]->getNumSamples();
+      if (i == selected)
+        cursor *= ratio;
+      for (int k = 1; k < cuts.count; k++)
+        cuts.at[k] = int(round(cuts.at[k] * ratio));
+      cuts.at[cuts.count] = j.audio->getNumSamples();
+      m.original = j.raw;
+      m.gain = j.gain;
+      m.wet.reset();
+      m.dry.reset();
+      untuned[i].audio = j.plain;
+      loops[i] = j.audio;
+      undo[i] = false;
+    }
+    used.tempo = bpm;
+    msg = String(bpm, 2) + " BPM";
     busy = false;
   });
 }

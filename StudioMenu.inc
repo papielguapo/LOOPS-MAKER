@@ -51,6 +51,13 @@ void openTools(int block = -1) {
     listen.addItem(
         113, t("Evitar duplicados al generar", "Filter duplicates on generate"),
         true, p.skipCopies);
+    double bpm = p.targetTempo();
+    listen.addItem(
+        114, t("Ajustar lote a ", "Fit batch to ") + String(bpm, 2) + " BPM",
+        ready && bpm >= 30 && abs(bpm - p.used.tempo) >= .01);
+    listen.addItem(115,
+                   t("Ajustar BPM al parar el DAW", "Fit tempo when DAW stops"),
+                   p.cfg.sync, p.autoTempo);
     menu.addSubMenu(t("Escucha", "Audition"), listen);
     PopupMenu piano;
     piano.addItem(109, t("Teclado monofónico", "Mono keyboard"), true,
@@ -136,6 +143,10 @@ void openTools(int block = -1) {
           p.studio(id, block);
           return;
         }
+        if (id == 114)
+          p.fitTempo(p.targetTempo());
+        if (id == 115)
+          p.autoTempo = !p.autoTempo;
         if (id == 113)
           p.skipCopies = !p.skipCopies;
         if (id == 101)
@@ -201,7 +212,7 @@ void openTools(int block = -1) {
         }
         if (id >= 220 && id <= 223) {
           auto q = p.sequence(idx);
-          int n = p.used.v[1];
+          int n = p.letters(idx);
           if (n > 8)
             return;
           for (int k = 0; k < q.count; k++) {
@@ -228,7 +239,10 @@ void openTools(int block = -1) {
           MemoryBlock b;
           if (file.getSize() > 0 && file.getSize() < 1500000000 &&
               file.loadFileAsData(b)) {
+            int prior = p.batchID;
             p.setStateInformation(b.getData(), int(b.getSize()));
+            if (p.batchID == prior)
+              return;
             p.song.reset();
             p.duration = 0;
             p.zones.clear();
@@ -249,7 +263,10 @@ bool keyPressed(const KeyPress &key) override {
   int k = key.getKeyCode();
   if (key.getModifiers().isCommandDown() && (k == 'Z' || k == 'Y') &&
       (tabNow == 6 || tabNow == 1)) {
-    if (composer.canUndo)
+    if (k == 'Y' && tabNow == 6) {
+      if (composer.canRedo)
+        composer.redo();
+    } else if (composer.canUndo)
       composer.undo();
     return true;
   }

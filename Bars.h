@@ -110,7 +110,7 @@ Ptr assembleBars(const Buf &source, int sourceCount, BarSequence q,
         z = int64(n) * (letter + 1) / sourceCount;
     int start = int64(length) * i / q.count, end = int64(length) * j / q.count,
         num = end - start;
-    if (j > i + 1) {
+    if (std::abs(num - (z - a)) > 1) {
       Buf part(2, z - a);
       for (int c = 0; c < 2; c++)
         part.copyFrom(c, 0, source, c, a, z - a);

@@ -5,13 +5,13 @@ struct Composer final : Component {
   int n = 0, locks = 0, start = -1, over = -1;
   bool full = false, en = false, edge = false;
   std::function<void(Q, int)> edit;
-  std::function<void()> undo, reset, more;
+  std::function<void()> undo, redo, reset, more;
   std::function<void(Q)> preview;
   std::function<void()> endPreview;
   bool previewing = false;
   std::function<void(int)> fx;
   int active = -1;
-  bool canUndo = false;
+  bool canUndo = false, canRedo = false;
   std::array<Q, 4> picks;
   int total = 0;
   Random randGen;
@@ -21,12 +21,77 @@ struct Composer final : Component {
   int longer() const {
     return q.count > n ? q.count : n == 1 ? 2 : n < 4 ? 4 : n < 8 ? 8 : 16;
   }
+  std::weak_ptr<Buf> analysedSource;
+  int analysedBars = 0;
+  float joins[8][8]{};
+  // This matrix belongs to the source, so changing an order never triggers an
+  // FFT.
+  void analyseJoins(const Ptr &source, int count) {
+    if (analysedSource.lock() == source && analysedBars == count)
+      return;
+    analysedSource = source;
+    analysedBars = count;
+    if (!source || count < 1 || count > 8)
+      return;
+    dsp::FFT fft(12);
+    Chroma heads[8]{}, tails[8]{};
+    float startEnergy[8]{}, endEnergy[8]{};
+    for (int k = 0; k < count; k++) {
+      int a = int64(source->getNumSamples()) * k / count,
+          z = int64(source->getNumSamples()) * (k + 1) / count,
+          w = jmin(4096, (z - a) / 3);
+      if (!w)
+        return;
+      heads[k] = localNotes(*source, a, 44100, fft);
+      tails[k] = localNotes(*source, z - w, 44100, fft);
+      startEnergy[k] = source->getRMSLevel(0, a, w);
+      endEnergy[k] = source->getRMSLevel(0, z - w, w);
+    }
+    for (int i = 0; i < count; i++)
+      for (int j = 0; j < count; j++) {
+        float continuity = 1.f - std::abs(startEnergy[j] - endEnergy[i]) /
+                                     (startEnergy[j] + endEnergy[i] + 1.e-6f);
+        joins[i][j] =
+            .55f * resolve(tails[i], heads[j]) + .3f * continuity +
+            .15f * cadence(inferHarmony(tails[i]), inferHarmony(heads[j]));
+      }
+    if (full && n == count)
+      roll();
+  }
+  float musicalScore(const Q &a) const {
+    int letters[16]{}, count = 0, run = 0;
+    float score = 0;
+    for (int j = 0; j < a.count; j++) {
+      if (a.bar[j] == 8) {
+        if (++run > 2)
+          score -= .3f;
+        continue;
+      }
+      run = 0;
+      letters[count++] = a.bar[j];
+    }
+    for (int j = 0; j < count; j++) {
+      int from = letters[j], to = letters[(j + 1) % count];
+      if (full && analysedBars == n)
+        score += joins[from][to];
+      if (from == to)
+        score -= .15f;
+      if (from + 1 == to)
+        score += .16f;
+    }
+    if (letters[0] == q.bar[0])
+      score += .32f;
+    if (letters[count - 1] == q.bar[head(q.count - 1)])
+      score += .2f;
+    return score / count;
+  }
   void roll() {
     auto prev = picks;
     int old = total;
     total = 0;
+    std::vector<std::pair<float, Q>> candidates;
     for (int pass = 0; pass < 2 && total < 4; pass++)
-      for (int t = 0; t < 120 && total < 4; t++) {
+      for (int t = 0; t < 120 && candidates.size() < 32; t++) {
         Q a = q;
         int i = randGen.nextInt(q.count), j = randGen.nextInt(q.count);
         if (t % 3 == 0)
@@ -47,14 +112,22 @@ struct Composer final : Component {
         if (!allowed(a) || a.pack() == q.pack())
           continue;
         bool seen = false;
-        for (int k = 0; k < total; k++)
-          seen |= picks[k].pack() == a.pack();
+        for (auto &item : candidates)
+          seen |= item.second.pack() == a.pack();
         if (!pass)
           for (int k = 0; k < old; k++)
             seen |= prev[k].pack() == a.pack();
         if (!seen)
-          picks[total++] = a;
+          candidates.emplace_back(
+              musicalScore(a) + .045f * randGen.nextFloat() - pass * 3.f, a);
       }
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](auto &a, auto &b) { return a.first > b.first; });
+    for (auto &candidate : candidates) {
+      picks[total++] = candidate.second;
+      if (total == 4)
+        break;
+    }
     repaint();
   }
   bool allowed(const Q &a) const {
@@ -198,17 +271,21 @@ struct Composer final : Component {
         btn(20 + 188 * i, 132, 182,
             i < total ? picks[i].label() : String::fromUTF8("—"), 30 + i, false,
             i < total);
-      label(20, 176, 425,
-            tr("Arrastra para intercambiar · Clic derecho para fijar",
+      label(20, 176, 350,
+            tr("Arrastra para mover · Clic derecho para fijar",
                "Drag to swap · Right-click to lock"),
             muted);
     } else
       label(20, 161, w,
             tr("Clic para editar · Arrastra el borde para estirar",
-               "Shift + suggestion to preview · Click to apply"),
+               "Click to edit · Drag the edge to stretch"),
             muted, 13);
     int by = full ? 176 : 188, bx = full ? 480 : 20;
-    btn(bx, by, 112, tr("Deshacer", "Undo"), 40, false, canUndo);
+    if (full) {
+      btn(bx - 102, by, 100, tr("Deshacer", "Undo"), 40, false, canUndo);
+      btn(bx + 4, by, 108, tr("Rehacer", "Redo"), 44, false, canRedo);
+    } else
+      btn(bx, by, 112, tr("Deshacer", "Undo"), 40, false, canUndo);
     btn(bx + 118, by, 112, "Original", 41);
     if (!full)
       btn(bx + 236, by, 146, tr("Variaciones", "Variations"), 42, false,
@@ -322,6 +399,8 @@ struct Composer final : Component {
       reset();
     else if (id == 20 || id == 21)
       apply(Q::recipe(n, longer(), id == 20));
+    else if (id == 44)
+      redo();
     else if (id == 40)
       undo();
     else if (id == 43)

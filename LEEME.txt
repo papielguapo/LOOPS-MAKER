@@ -1,4 +1,9 @@
-LOOPS MAKER 3.7 | papielguapo
+LOOPS MAKER 3.8 | papielguapo
+
+En Patrones, Ctrl+Z y Ctrl+Y recorren hasta 32 cambios de orden por toma.
+Studio → Escucha permite ajustar todo el lote a otro tempo. La opción
+automática requiere Sync, la ventana abierta y el transporte detenido.
+Guarda una copia del proyecto anterior antes de guardarlo con la nueva versión.
 
 Arrastra una canción y abre Studio → Buscar mejores zonas. Escucha una zona,
 crea el lote y arrastra el WAV. En Patrones, mantén Mayús al pulsar una
