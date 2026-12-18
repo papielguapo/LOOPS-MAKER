@@ -17,5 +17,5 @@ if (!(Test-Path -LiteralPath $model) -or (Get-FileHash -LiteralPath $model).Hash
     if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $download).Hash -ne $sha) {throw 'Descarga no verificada'}
     Move-Item -LiteralPath $download -Destination $model -Force
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'separate.py') -Destination $root -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'melodies.py') -Destination $root -Force
 Write-Output 'Motor local de LOOPS MAKER instalado.'
