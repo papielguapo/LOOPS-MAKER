@@ -5,6 +5,7 @@
 using namespace juce;
 using Buf = AudioBuffer<float>;
 using Ptr = std::shared_ptr<Buf>;
+#include "Production.h"
 struct Settings {
   bool melodic = false;
   int stretch = 100;
@@ -81,7 +82,7 @@ Ptr render(AudioFormatReader &rd, Settings s, int index) {
   Random rng(1731 + index * 7919 + v[6] * 373);
   int64 start = first + (int64)((available - size) *
                                 (index + 0.65 * rng.nextDouble()) / v[2]);
-  if (s.melodic && available > size) {
+  if (available > size) {
     // Choose an audible phrase within this loop's zone, keeping temporal
     // variety.
     Buf probe(2, 4096);
@@ -90,13 +91,24 @@ Ptr render(AudioFormatReader &rd, Settings s, int index) {
       int64 candidate =
           first + int64((available - size) *
                         (index + (option + rng.nextDouble()) / 6.) / v[2]);
-      float score = 0;
+      float score = 0, firstLevel = 0, lastLevel = 0;
       for (int q = 0; q < 5; q++) {
         int len = jmin(size, 4096);
         if (rd.read(&probe, 0, len, candidate + (size - len) * q / 5, true,
-                    true))
-          score += std::sqrt(probe.getRMSLevel(0, 0, len) +
-                             probe.getRMSLevel(1, 0, len));
+                    true)) {
+          float level = std::sqrt(probe.getRMSLevel(0, 0, len) +
+                                  probe.getRMSLevel(1, 0, len));
+          if (q == 0)
+            firstLevel = level;
+          if (q == 4)
+            lastLevel = level;
+          float d = 0;
+          for (int z = 2; z < len; z += 2)
+            d += std::abs(probe.getSample(0, z) - probe.getSample(0, z - 1));
+          score += jmin(.38f, level) - jmin(.075f, d / len);
+        }
+        if (q == 4)
+          score -= .65f * std::abs(lastLevel - firstLevel);
       }
       if (score > best) {
         best = score;
@@ -282,22 +294,47 @@ String analyse(AudioFormatReader &rd, double &bpm, std::atomic<bool> &cancel) {
   return "Origen estimado    " + String(bpm, 0) + " BPM    /    " + key;
 }
 struct Chops {
+  struct Edit {
+    int note = 60, pitch = 0, level = 100;
+    bool reverse = false;
+  };
+  std::array<Edit, 12> settings{};
+  int mode = 0;
+  Chops() {
+    for (int i = 0; i < 12; i++)
+      settings[i].note = 60 + i;
+  }
+  int findNote(int n) const {
+    for (int j = 0; j < count; j++)
+      if (settings[j].note == n)
+        return j;
+    return -1;
+  }
+  void assign(int k, int note) {
+    int other = findNote(note);
+    if (other >= 0)
+      std::swap(settings[other].note, settings[k].note);
+    else
+      settings[k].note = note;
+  }
   int count = 12;
   std::array<int, 13> at{};
   std::array<bool, 12> muted{};
   void grid(int n) {
     count = 12;
     muted.fill(false);
+    for (int k = 0; k < 12; k++)
+      settings[k] = {60 + k, 0, 100, false};
     for (int i = 0; i <= 12; i++)
       at[i] = int(int64(n) * i / 12);
   }
-  void detect(const Buf &a) {
+  void detect(const Buf &a, int sensitivity = 75) {
     int n = a.getNumSamples();
     grid(n);
     if (n < 12000)
       return;
     for (int k = 1; k < 12; k++) {
-      int center = at[k], radius = n / 38;
+      int center = at[k], radius = int(n / 28. * sensitivity / 100.);
       float best = 0;
       for (int j = center - radius; j < center + radius; j += 128) {
         float before =
@@ -329,6 +366,8 @@ struct Chops {
     if (i < 1 || i >= count)
       return false;
     for (int j = i; j < count; j++) {
+      if (j + 1 < count)
+        settings[j] = settings[j + 1];
       at[j] = at[j + 1];
       if (j + 1 < count)
         muted[j] = muted[j + 1];
@@ -342,10 +381,16 @@ struct Chops {
     int k = find(sample);
     if (sample - at[k] < gap() || at[k + 1] - sample < gap())
       return false;
+    int freeNote = 60;
+    while (findNote(freeNote) >= 0)
+      freeNote++;
     for (int j = count; j > k; j--) {
+      if (j < count)
+        settings[j + 1] = settings[j];
       at[j + 1] = at[j];
       muted[j] = muted[j - 1];
     }
+    settings[k + 1] = {freeNote, 0, 100, false};
     at[k + 1] = sample;
     muted[k + 1] = false;
     count++;
@@ -356,6 +401,14 @@ struct Chops {
     for (int j = 0; j < count; j++) {
       o.writeInt(at[j]);
       o.writeBool(muted[j]);
+    }
+    o.writeInt(300);
+    o.writeInt(mode);
+    for (auto &e : settings) {
+      o.writeInt(e.note);
+      o.writeInt(e.pitch);
+      o.writeInt(e.level);
+      o.writeBool(e.reverse);
     }
   }
   void read(MemoryInputStream &in, int n) {
@@ -374,6 +427,15 @@ struct Chops {
         return;
       tmp.at[j] = x;
       tmp.muted[j] = in.readBool();
+    }
+    if (in.getNumBytesRemaining() >= 164 && in.readInt() == 300) {
+      tmp.mode = jlimit(0, 2, in.readInt());
+      for (auto &e : tmp.settings) {
+        e.note = jlimit(0, 127, in.readInt());
+        e.pitch = jlimit(-12, 12, in.readInt());
+        e.level = jlimit(0, 150, in.readInt());
+        e.reverse = in.readBool();
+      }
     }
     if (n - tmp.at[m - 1] >= gap())
       *this = tmp;
@@ -504,8 +566,11 @@ public:
       listening = false;
       if (k >= chops[selected].count || chops[selected].muted[k])
         return;
+      focus = k;
+      if (chops[selected].mode == 2)
+        silence();
       voices[k] = {0, v, 0};
-    } else if (voices[k].pos >= 0)
+    } else if (voices[k].pos >= 0 && chops[selected].mode == 0)
       voices[k].release = 160;
   }
   void separate(File testDir = {}, bool thenGenerate = false) {
@@ -605,6 +670,268 @@ public:
     });
   }
 
+  struct Mix {
+    Ptr dry, wet;
+    Rack rack{};
+    bool bypass = false;
+    int quality = 0;
+  };
+  Mix mixState[32];
+  int focus = 0;
+  std::atomic<float> meterL{0}, meterR{0};
+  std::atomic<int> bankVersion{0};
+  std::array<bool, 32> dropped{};
+  std::array<File, 32> onDisk;
+  std::array<std::weak_ptr<Buf>, 32> archived;
+  int batchID = 0;
+  void resetBatch() {
+    stars.fill(false);
+    dropped.fill(false);
+    onDisk = {};
+    archived = {};
+    ++batchID;
+  }
+  int kept() const {
+    return int(loops.size()) -
+           int(std::count(dropped.begin(), dropped.end(), true));
+  }
+  void selectLoop(int i, bool play) {
+    if (i < 0 || i >= (int)loops.size() || dropped[i])
+      return;
+    silence();
+    listening = false;
+    cursor = 0;
+    selected = i;
+    focus = 0;
+    playing = play;
+  }
+  void stepLoop(int by, bool only = false) {
+    int n = int(loops.size());
+    for (int j = 1; j <= n; j++) {
+      int i = (selected + n + by * j) % n;
+      if (!dropped[i] && (!only || stars[i])) {
+        selectLoop(i, playing);
+        return;
+      }
+    }
+  }
+  void discard(int i) {
+    ScopedLock l(lock);
+    if (busy || i < 0 || i >= int(loops.size()))
+      return;
+    if (dropped[i]) {
+      dropped[i] = false;
+      msg = "Toma recuperada";
+      return;
+    }
+    if (stars[i]) {
+      msg = "Quita la estrella para descartar";
+      return;
+    }
+    if (kept() == 1) {
+      msg = "Queda una toma. Puedes rehacerla.";
+      return;
+    }
+    dropped[i] = true;
+    if (selected == i)
+      stepLoop(1);
+    msg = "Descartada. Recuperable en Papelera.";
+  }
+  StringArray favouriteFiles(File dir = {}) {
+    StringArray paths;
+    std::vector<int> choices;
+    {
+      ScopedLock l(lock);
+      if (busy || loops.empty())
+        return {};
+      for (int i = 0; i < int(loops.size()); i++)
+        if (stars[i] && !dropped[i])
+          choices.push_back(i);
+    }
+    for (int i : choices) {
+      File f;
+      {
+        ScopedLock l(lock);
+        if (archived[i].lock() == loops[i])
+          f = onDisk[i];
+      }
+      if (!f.existsAsFile())
+        f = dragCopy(dir, i);
+      if (!f.existsAsFile()) {
+        ScopedLock l(lock);
+        msg = "No se pudo preparar todo el grupo";
+        return {};
+      }
+      paths.add(f.getFullPathName());
+    }
+    return paths;
+  }
+  File testBank;
+  File bank() const {
+    return testBank == File()
+               ? File::getSpecialLocation(File::userMusicDirectory)
+                     .getChildFile("LOOPS MAKER/Favoritos")
+               : testBank;
+  }
+  void restoreSound(int i) { mixState[i] = {}; }
+  void applyRack(Rack amounts) {
+    ScopedLock l(lock);
+    if (loops.empty() || busy.exchange(true))
+      return;
+    auto i = selected;
+    auto dry = mixState[i].dry ? mixState[i].dry : loops[i];
+    msg = "Procesando efectos...";
+    pool.addJob([this, i, dry, amounts, tempo = used.tempo] {
+      auto b = processRack(dry, amounts, tempo);
+      auto key = loopKey(*b);
+      auto quality = describe(*b).quality;
+      ScopedLock guard(lock);
+      if (!mixState[i].dry)
+        dryKeys[i] = keys[i];
+      wetKeys[i] = key;
+      mixState[i] = {dry, b, amounts, false, int(round(quality))};
+      loops[i] = b;
+      keys[i] = key;
+      msg = "Efectos listos. Compara con Original.";
+      busy = false;
+    });
+  }
+  void compare() {
+    ScopedLock l(lock);
+    auto &m = mixState[selected];
+    if (busy || loops.empty() || !m.wet)
+      return;
+    m.bypass = !m.bypass;
+    loops[selected] = m.bypass ? m.dry : m.wet;
+    keys[selected] = m.bypass ? dryKeys[selected] : wetKeys[selected];
+    msg = m.bypass ? "Original activo" : "Efectos activos";
+  }
+  String dryKeys[32], wetKeys[32];
+  bool midiFile(File file) {
+    MidiMessageSequence seq;
+    seq.addEvent(MidiMessage::tempoMetaEvent(int(60000000 / used.tempo)), 0);
+    auto &m = chops[selected];
+    double ticks = 960. * 4 * used.v[1] / m.at[m.count];
+    for (int j = 0; j < m.count; j++)
+      if (!m.muted[j]) {
+        seq.addEvent(MidiMessage::noteOn(1, m.settings[j].note, (uint8)112),
+                     round(m.at[j] * ticks));
+        seq.addEvent(MidiMessage::noteOff(1, m.settings[j].note),
+                     round(m.at[j + 1] * ticks) - 1);
+      }
+    seq.addEvent(MidiMessage::endOfTrack(), 960. * 4 * used.v[1]);
+    MidiFile f;
+    f.setTicksPerQuarterNote(960);
+    f.addTrack(seq);
+    auto stream = file.createOutputStream();
+    return stream && f.writeTo(*stream, 0);
+  }
+  void archive(String label = {}) {
+    ScopedLock l(lock);
+    if (loops.empty() || busy.exchange(true))
+      return;
+    int i = selected;
+    auto dir = bank();
+    auto sample = loops[i];
+    auto cuts = chops[i];
+    auto base = File::createLegalFileName(label.trim()).substring(0, 42);
+    if (base.isEmpty())
+      base = "Toma " + String(i + 1);
+    auto title = base + " - " + String(used.tempo, 2) + " BPM - " +
+                 keys[i].replace("?", "NA") + " - " +
+                 Uuid().toString().substring(0, 6);
+    MemoryBlock meta;
+    {
+      MemoryOutputStream o(meta, false);
+      o.writeInt(300);
+      o.writeDouble(used.tempo);
+      o.writeInt(used.v[1]);
+      o.writeInt(sources[i]);
+      cuts.write(o);
+    }
+    msg = "Guardando en el banco...";
+    pool.addJob([this, dir, title, sample, meta, i] {
+      auto file = dir.getChildFile(title + ".wav");
+      bool ok = dir.createDirectory().wasOk() && writeLoop(file, sample) &&
+                file.withFileExtension("lmk").replaceWithData(meta.getData(),
+                                                              meta.getSize());
+      ScopedLock g(lock);
+      if (ok) {
+        stars[i] = true;
+        onDisk[i] = file;
+        archived[i] = sample;
+        bankVersion++;
+      }
+      msg = ok ? "Favorito guardado en el banco"
+               : "No se pudo guardar en el banco";
+      busy = false;
+    });
+  }
+  void recallTake(File file) {
+    ScopedLock l(lock);
+    if (busy.exchange(true))
+      return;
+    msg = "Abriendo favorito...";
+    pool.addJob([this, file] {
+      MemoryBlock bytes;
+      auto f = file.withFileExtension("lmk");
+      if (f.getSize() < 4096)
+        f.loadFileAsData(bytes);
+      MemoryInputStream in(bytes, false);
+      auto magic = in.readInt();
+      double tempo = in.readDouble();
+      int bars = in.readInt(), src = in.readInt();
+      AudioFormatManager fm;
+      fm.registerBasicFormats();
+      std::unique_ptr<AudioFormatReader> rd(fm.createReaderFor(file));
+      if (!rd || magic != 300 || rd->lengthInSamples < 1024 ||
+          rd->lengthInSamples > 2822400 || rd->sampleRate != 44100 ||
+          !(tempo >= 30 && tempo <= 400) || bars < 1 || bars > 8 || src < 0 ||
+          src > 2) {
+        ScopedLock guard(lock);
+        msg = "Favorito incompleto";
+        busy = false;
+        return;
+      }
+      int n = int(rd->lengthInSamples);
+      auto b = std::make_shared<Buf>(2, n);
+      if (!rd->read(b.get(), 0, n, 0, true, true)) {
+        ScopedLock guard(lock);
+        msg = "Error de lectura";
+        busy = false;
+        return;
+      }
+      Chops map;
+      map.read(in, n);
+      auto key = loopKey(*b);
+      auto quality = describe(*b).quality;
+      ScopedLock guard(lock);
+      silence();
+      playing = listening = false;
+      cursor = 0;
+      selected = 0;
+      loops = {b};
+      used = cfg;
+      used.tempo = tempo;
+      used.v[1] = bars;
+      used.v[2] = 1;
+      resetBatch();
+      stars[0] = true;
+      onDisk[0] = file;
+      archived[0] = b;
+      undo[0] = false;
+      chops[0] = map;
+      keys[0] = key;
+      sources[0] = src;
+      for (auto &m : mixState)
+        m = {};
+      mixState[0].quality = int(round(quality));
+      focus = 0;
+      msg = "Favorito abierto";
+      busy = false;
+    });
+  }
+
   void reroll() {
     ScopedLock l(lock);
     if (loops.empty() || stars[selected] || busy.exchange(true))
@@ -629,6 +956,7 @@ public:
           fm.createReaderFor(File(s.path).createInputStream()));
       auto next = rd ? render(*rd, s, i) : Ptr{};
       auto note = next ? loopKey(*next) : String();
+      int q = next ? int(round(describe(*next).quality)) : 0;
       ScopedLock guard(lock);
       if (next && !cancel) {
         sources[i] = source;
@@ -636,6 +964,8 @@ public:
         undo[i] = false;
         keys[i] = note;
         loops[i] = next;
+        restoreSound(i);
+        mixState[i].quality = q;
         silence();
         if (selected == i)
           cursor = 0;
@@ -645,17 +975,19 @@ public:
       busy = false;
     });
   }
-  File dragCopy(File destination = {}) {
+  File dragCopy(File destination = {}, int which = -1) {
     Ptr sample;
     String label;
     {
       ScopedLock l(lock);
       if (loops.empty())
         return {};
-      sample = loops[selected];
-      label = "LM_" + String(selected + 1) + "_" + String(used.tempo, 2) +
-              "bpm_" + String(used.v[1]) + "bars_" +
-              Uuid().toString().substring(0, 8);
+      int idx = which < 0 ? selected : which;
+      if (idx >= int(loops.size()) || dropped[idx])
+        return {};
+      sample = loops[idx];
+      label = "LM_" + String(idx + 1) + "_" + String(used.tempo, 2) + "bpm_" +
+              String(used.v[1]) + "bars_" + Uuid().toString().substring(0, 8);
     }
     auto dir = File::getSpecialLocation(File::userMusicDirectory)
                    .getChildFile("LOOPS MAKER")
@@ -700,7 +1032,9 @@ public:
     silence();
     if (scan) {
       loops.clear();
-      stars.fill(false);
+      for (auto &m : mixState)
+        m = {};
+      resetBatch();
       variation = 0;
       selected = 0;
       duration = 0;
@@ -761,9 +1095,12 @@ public:
       }
       std::vector<Ptr> fresh;
       StringArray newKeys;
+      std::vector<Profile> profiles;
       for (int i = 0; i < s.v[2] && !cancel; i++) {
         auto b = render(*reader, s, i);
         auto note = b ? loopKey(*b) : String();
+        if (b)
+          profiles.push_back(describe(*b));
         ScopedLock guard(lock);
         if (!b) {
           msg = "Error de lectura";
@@ -780,16 +1117,23 @@ public:
         busy = false;
         return;
       }
+      auto order = rankTakes(profiles);
+      for (auto &m : mixState)
+        m = {};
+      focus = 0;
       used = s;
-      loops.swap(fresh);
+      loops.clear();
+      for (int idx : order)
+        loops.push_back(fresh[idx]);
       selected = 0;
       cursor = 0;
       playing = false;
       silence();
-      stars.fill(false);
+      resetBatch();
       variation = 0;
       for (int k = 0; k < newKeys.size(); k++) {
-        keys[k] = newKeys[k];
+        keys[k] = newKeys[order[k]];
+        mixState[k].quality = int(round(profiles[order[k]].quality));
         sources[k] = source;
         chops[k].grid(loops[k]->getNumSamples());
         undo[k] = false;
@@ -808,7 +1152,7 @@ public:
           "Loops Maker " + String(used.tempo, 2) + " BPM", "", true);
       bool ok = folder.createDirectory().wasOk();
       for (int i = 0; i < (int)loops.size() && ok; i++)
-        if (favourites ? marks[i] : (all || i == n))
+        if (!dropped[i] && (favourites ? marks[i] : (all || i == n)))
           ok = writeLoop(
               folder.getChildFile(
                   "LoopsMaker_" + String(i + 1).paddedLeft('0', 2) + "_" +
@@ -823,6 +1167,16 @@ public:
   void prepareToPlay(double sr, int) override { rate = sr; }
   void releaseResources() override {}
   void processBlock(Buf &b, MidiBuffer &midi) override {
+    struct Meter {
+      Plugin &p;
+      Buf &b;
+      ~Meter() {
+        if (b.getNumChannels() >= 2 && b.getNumSamples()) {
+          p.meterL = b.getMagnitude(0, 0, b.getNumSamples());
+          p.meterR = b.getMagnitude(1, 0, b.getNumSamples());
+        }
+      }
+    } meter{*this, b};
     if (JucePlugin_IsSynth)
       b.clear();
     if (auto *ph = getPlayHead())
@@ -872,7 +1226,8 @@ public:
         if (ev.numBytes == 3) {
           int status = ev.data[0] & 240;
           if (status == 144 || status == 128)
-            hit(int(ev.data[1]) - 60, status == 144 ? ev.data[2] / 127.f : 0);
+            hit(chops[selected].findNote(int(ev.data[1])),
+                status == 144 ? ev.data[2] / 127.f : 0);
           if (status == 176 && (ev.data[1] == 123 || ev.data[1] == 120))
             silence();
         }
@@ -911,8 +1266,10 @@ public:
         float env = jmin(1.f, float(v.pos / 80), float((len - v.pos) / 180));
         if (v.release)
           env *= v.release / 160.f;
-        accumulate(begin + v.pos, env * v.gain * .76f);
-        v.pos += 44100. / rate;
+        auto &e = m.settings[k];
+        double q = e.reverse ? jmax(0., len - 1 - v.pos) : v.pos;
+        accumulate(begin + q, env * v.gain * .0076f * e.level);
+        v.pos += 44100. / rate * std::exp2(e.pitch / 12.);
         if (v.pos >= len || (v.release > 0 && --v.release == 0))
           v.pos = -1;
       }
@@ -1008,7 +1365,11 @@ public:
         auto dataBuf = std::make_shared<Buf>(2, samples);
         for (int c = 0; c < 2; c++)
           in.read(dataBuf->getWritePointer(c), samples * 4);
+        resetBatch();
         loops = {dataBuf};
+        for (auto &m : mixState)
+          m = {};
+        mixState[0].quality = int(round(describe(*dataBuf).quality));
         chops[0].read(in, samples);
         undo[0] = false;
         keys[0] = key;
@@ -1026,7 +1387,7 @@ public:
   }
 };
 struct Skin : LookAndFeel_V4 {
-  Colour hot{0xffff974f}, ink{0xff141619}, paper{0xfff4f4f1}, mint{0xff82dfc4};
+  Colour hot{0xffcefc69}, ink{0xff141619}, paper{0xfff4f4f1}, mint{0xffac9bff};
   Font face(float z, bool bold = false) {
     return Font(FontOptions("Segoe UI", z, bold ? Font::bold : Font::plain));
   }
@@ -1039,6 +1400,25 @@ struct Skin : LookAndFeel_V4 {
     g.fillRoundedRectangle(b.getLocalBounds().toFloat(), 7);
   }
   Font getTextButtonFont(TextButton &, int) override { return face(15, true); }
+  void drawRotarySlider(Graphics &g, int x, int y, int w, int h, float value,
+                        float a, float b, Slider &) override {
+    float r = jmin(w, h) * .43f, cx = x + .5f * w, cy = y + .5f * h,
+          end = a + value * (b - a);
+    g.setColour(Colour(0xff101019));
+    g.fillEllipse(cx - r, cy - r, 2 * r, 2 * r);
+    for (int k = 0; k < 2; k++) {
+      Path arc;
+      arc.addCentredArc(cx, cy, r, r, 0, a, k ? end : b, true);
+      g.setColour(k ? hot : Colour(0xff45455b));
+      g.strokePath(arc, PathStrokeType(4, PathStrokeType::curved,
+                                       PathStrokeType::rounded));
+    }
+    g.setColour(mint);
+    g.fillEllipse(cx - 3, cy - 3, 6, 6);
+    g.setColour(paper);
+    g.drawLine(cx + .36f * r * sinf(end), cy - .36f * r * cosf(end),
+               cx + .79f * r * sinf(end), cy - .79f * r * cosf(end), 2.6f);
+  }
   void drawLinearSlider(Graphics &g, int x, int y, int w, int h, float pos,
                         float, float, Slider::SliderStyle, Slider &s) override {
     float mid = y + h * .5f;
@@ -1051,9 +1431,7 @@ struct Skin : LookAndFeel_V4 {
     g.fillEllipse(pos - 6, mid - 6, 12, 12);
   }
 };
-class Panel : public AudioProcessorEditor,
-              public FileDragAndDropTarget,
-              private Timer {
+class Panel : public Component, public FileDragAndDropTarget, private Timer {
   Plugin &p;
   bool studio = false;
   bool easy = true;
@@ -1070,14 +1448,16 @@ class Panel : public AudioProcessorEditor,
   StringArray midiLabels{"C5",  "C#5", "D5",  "D#5", "E5",  "F5",
                          "F#5", "G5",  "G#5", "A5",  "A#5", "B5"};
   int waveSample(int x) {
-    return jlimit(
-        0, p.loops[p.selected]->getNumSamples() - 1,
-        int(double(x - 44) * p.loops[p.selected]->getNumSamples() / 825.));
+    return jlimit(0, p.loops[p.selected]->getNumSamples() - 1,
+                  int((origin + (x - 44) / (825. * zoom)) *
+                      p.loops[p.selected]->getNumSamples()));
   }
   int nearest(int x) {
     auto &m = p.chops[p.selected];
     for (int i = 1; i < m.count; i++)
-      if (std::abs(44 + 825. * m.at[i] / m.at[m.count] - x) < 7)
+      if (std::abs(44 +
+                   825. * zoom * (double(m.at[i]) / m.at[m.count] - origin) -
+                   x) < 7)
         return i;
     return -1;
   }
@@ -1134,21 +1514,375 @@ class Panel : public AudioProcessorEditor,
                        sendNotificationSync);
     presets.setSelectedId(0, dontSendNotification);
   }
+  TextButton lot{"Lote"}, activeList{"Activas"}, topList{"Favoritas"},
+      trash{"Papelera"}, drop{"Descartar"}, restoreAll{"Recuperar todas"};
+  int lotFilter = 0, lastBatch = -1;
+  bool openAfterGenerate = false;
+  std::weak_ptr<Buf> previousTake;
+  void switchList(int type) {
+    ScopedLock l(p.lock);
+    lotFilter = type;
+    int j = 0;
+    for (auto *b : {&activeList, &topList, &trash}) {
+      bool on = j++ == type;
+      b->setColour(TextButton::buttonColourId,
+                   on ? skin.mint : Colour(0xff343447));
+      b->setColour(TextButton::textColourOffId, on ? skin.ink : skin.paper);
+    }
+    if (type == 1 && !p.stars[p.selected])
+      p.stepLoop(1, true);
+    restoreAll.setVisible(tabNow == 5 && type == 2);
+    drop.setVisible(tabNow == 5 && type != 2);
+  }
+  int visibleIndex(int cell) {
+    for (int i = 0; i < (int)p.loops.size(); i++) {
+      if (lotFilter == 2 ? !p.dropped[i]
+                         : p.dropped[i] || (lotFilter == 1 && !p.stars[i]))
+        continue;
+      if (cell-- == 0)
+        return i;
+    }
+    return -1;
+  }
+  void changeStar() {
+    ScopedLock l(p.lock);
+    if (p.busy || p.loops.empty())
+      return;
+    if (p.stars[p.selected]) {
+      p.stars[p.selected] = false;
+      if (lotFilter == 1)
+        p.stepLoop(1, true);
+      p.msg = "Sin marca. El WAV sigue en el banco.";
+    } else
+      p.archive();
+  }
+  void lotSetup() {
+    for (auto *b : {&lot, &activeList, &topList, &trash, &drop, &restoreAll}) {
+      addAndMakeVisible(b);
+      b->setColour(TextButton::buttonColourId, Colour(0xff363648));
+      b->setColour(TextButton::textColourOffId, skin.paper);
+    }
+    basic.setBounds(194, 23, 54, 34);
+    lot.setBounds(251, 23, 48, 34);
+    advanced.setBounds(302, 23, 66, 34);
+    view.setBounds(371, 23, 55, 34);
+    fxTab.setBounds(429, 23, 38, 34);
+    bankTab.setBounds(470, 23, 57, 34);
+    lot.onClick = [this] { page(5); };
+    activeList.setBounds(43, 427, 105, 30);
+    topList.setBounds(155, 427, 115, 30);
+    trash.setBounds(277, 427, 110, 30);
+    drop.setBounds(396, 427, 139, 30);
+    restoreAll.setBounds(396, 427, 147, 30);
+    activeList.onClick = [this] { switchList(0); };
+    topList.onClick = [this] { switchList(1); };
+    trash.onClick = [this] { switchList(2); };
+    drop.onClick = [this] { p.discard(p.selected); };
+    restoreAll.onClick = [this] {
+      ScopedLock l(p.lock);
+      p.dropped.fill(false);
+      switchList(0);
+    };
+  }
+
+  int tabNow = 0;
+  TextButton fxTab{"FX"}, bankTab{"Banco"}, applyFX{"Aplicar FX"},
+      compareFX{"Original"}, resetFX{"A cero"}, throwMidi{"MIDI"},
+      flip{"Reversa"}, less{"-"}, more{"+"}, openTake{"Abrir toma"},
+      folderBtn{"Carpeta"}, storeTake{"Guardar WAV + cortes"};
+  Slider rack[8], note, pitch, volume, sensitivity;
+  ComboBox behaviour, takeList;
+  TextEditor takeName;
+  Array<File> takes;
+  int seenBank = -1;
+  float zoom = 1, origin = 0, level[2]{};
+  StringArray rackNames{
+      "Half Time", "Vinilo", "Cinta",  "Wow",
+      "Reverb",    "Delay",  "Filtro", String::fromUTF8("Estéreo")};
+  String noteName(int n) const {
+    static StringArray nn{"C",  "C#", "D",  "D#", "E",  "F",
+                          "F#", "G",  "G#", "A",  "A#", "B"};
+    return nn[n % 12] + String(n / 12);
+  }
+  void refreshBank() {
+    auto dir = p.bank();
+    takes = dir.findChildFiles(File::findFiles, false, "*.wav");
+    takes.sort();
+    takeList.clear(dontSendNotification);
+    for (int j = 0; j < takes.size(); j++)
+      takeList.addItem(takes[j].getFileNameWithoutExtension(), j + 1);
+    if (!takes.isEmpty())
+      takeList.setSelectedId(1, dontSendNotification);
+    seenBank = p.bankVersion.load();
+  }
+  void visible3() {
+    for (auto &k : rack)
+      k.setVisible(tabNow == 3);
+    for (auto *b : {&applyFX, &resetFX, &compareFX})
+      b->setVisible(tabNow == 3);
+    for (Component *c : std::array<Component *, 9>{
+             &note, &pitch, &volume, &sensitivity, &behaviour, &flip,
+             &throwMidi, &less, &more})
+      c->setVisible(studio);
+    for (Component *c : std::array<Component *, 9>{
+             &openTake, &storeTake, &takeList, &takeName, &folderBtn,
+             &presetName, &storeBtn, &userList, &timeScale})
+      c->setVisible(tabNow == 4);
+    if (tabNow == 4) {
+      refreshBank();
+      listPresets();
+    }
+  }
+  void zoomBy(float amount, float frac) {
+    float start = origin + frac / zoom;
+    zoom = jlimit(1.f, 12.f, zoom * amount);
+    origin = jlimit(0.f, jmax(0.f, 1.f - 1 / zoom), start - frac / zoom);
+  }
+  void mouseWheelMove(const MouseEvent &e,
+                      const MouseWheelDetails &w) override {
+    if (studio && e.y >= 216 && e.y <= 292)
+      zoomBy(w.deltaY > 0 ? 1.35f : 1 / 1.35f,
+             jlimit(0.f, 1.f, (e.x - 44) / 825.f));
+  }
+  void setup3() {
+    for (auto *b :
+         {&fxTab, &bankTab, &applyFX, &compareFX, &resetFX, &throwMidi, &flip,
+          &less, &more, &openTake, &folderBtn, &storeTake}) {
+      addAndMakeVisible(b);
+      bool primary = b == &applyFX || b == &storeTake;
+      b->setColour(TextButton::buttonColourId,
+                   primary ? skin.hot : Colour(0xff393849));
+      b->setColour(TextButton::textColourOffId,
+                   primary ? skin.ink : skin.paper);
+    }
+    basic.setButtonText("Crear");
+    view.setButtonText("Piano");
+    basic.setBounds(202, 23, 61, 34);
+    advanced.setBounds(266, 23, 72, 34);
+    view.setBounds(341, 23, 61, 34);
+    fxTab.setBounds(405, 23, 44, 34);
+    bankTab.setBounds(452, 23, 68, 34);
+    fxTab.onClick = [this] { page(3); };
+    bankTab.onClick = [this] { page(4); };
+    StringArray tipsFX{
+        "Mezcla la primera mitad a velocidad media, una octava por debajo.",
+        "Ruido y chasquidos suaves de disco.",
+        String::fromUTF8("Saturación gradual para dar cuerpo."),
+        String::fromUTF8("Pequeñas oscilaciones de velocidad y afinación."),
+        String::fromUTF8("Añade espacio con una cola que envuelve el loop."),
+        String::fromUTF8("Repeticiones estéreo a corchea con puntillo."),
+        "Recorta agudos de forma progresiva.",
+        String::fromUTF8("Amplía la diferencia entre canales. Un archivo mono "
+                         "permanece centrado.")};
+    for (int i = 0; i < 8; i++) {
+      auto &k = rack[i];
+      addAndMakeVisible(k);
+      k.setRange(0, 100, 1);
+      k.setDoubleClickReturnValue(true, 0);
+      k.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
+      k.setTextBoxStyle(Slider::TextBoxBelow, false, 61, 21);
+      k.setTextValueSuffix(" %");
+      k.setColour(Slider::textBoxOutlineColourId, Colours::transparentBlack);
+      k.setBounds(42 + i * 105, 484, 88, 93);
+      k.setName(rackNames[i]);
+      k.setTooltip(tipsFX[i]);
+    }
+    applyFX.setBounds(700, 589, 164, 34);
+    compareFX.setBounds(539, 589, 150, 34);
+    resetFX.setBounds(429, 589, 99, 34);
+    applyFX.onClick = [this] {
+      Rack r;
+      for (int j = 0; j < 8; j++)
+        r[j] = int(rack[j].getValue());
+      p.applyRack(r);
+    };
+    compareFX.onClick = [this] { p.compare(); };
+    resetFX.onClick = [this] {
+      for (auto &k : rack)
+        k.setValue(0, dontSendNotification);
+    };
+    for (auto *k : {&note, &pitch, &volume, &sensitivity}) {
+      addAndMakeVisible(k);
+      k->setSliderStyle(Slider::LinearHorizontal);
+      k->setTextBoxStyle(Slider::TextBoxRight, false, 48, 25);
+      k->setColour(Slider::textBoxOutlineColourId, Colours::transparentBlack);
+      k->setColour(Slider::trackColourId, skin.mint);
+    }
+    sensitivity.setRange(0, 100, 1);
+    sensitivity.setValue(75);
+    sensitivity.setBounds(610, 559, 257, 26);
+    sensitivity.setTooltip("Aumenta la zona en la que Auto busca cada ataque.");
+    note.setRange(0, 127, 1);
+    pitch.setRange(-12, 12, 1);
+    volume.setRange(0, 150, 1);
+    note.setBounds(613, 461, 254, 26);
+    pitch.setBounds(613, 492, 254, 26);
+    volume.setBounds(613, 524, 254, 26);
+    pitch.setDoubleClickReturnValue(true, 0);
+    volume.setDoubleClickReturnValue(true, 100);
+    note.setTooltip(String::fromUTF8(
+        "Número MIDI del corte. Si está ocupado intercambia las notas."));
+    for (auto *k : {&note, &pitch, &volume}) {
+      k->onDragStart = [this] {
+        ScopedLock l(p.lock);
+        if (!p.loops.empty())
+          p.remember();
+      };
+      k->onValueChange = [this, k] {
+        ScopedLock l(p.lock);
+        if (p.loops.empty())
+          return;
+        auto &c = p.chops[p.selected];
+        int i = jlimit(0, c.count - 1, p.focus);
+        int x = int(k->getValue());
+        if (!k->isMouseButtonDown())
+          p.remember();
+        if (k == &note)
+          c.assign(i, x);
+        else if (k == &pitch)
+          c.settings[i].pitch = x;
+        else
+          c.settings[i].level = x;
+      };
+    }
+    addAndMakeVisible(behaviour);
+    behaviour.addItemList({"Gate", "One Shot", "Choke"}, 1);
+    behaviour.setBounds(509, 426, 121, 28);
+    behaviour.setTooltip(
+        String::fromUTF8("Gate sigue la pulsación. One Shot reproduce hasta el "
+                         "final. Choke corta la nota anterior."));
+    behaviour.onChange = [this] {
+      ScopedLock l(p.lock);
+      if (p.loops.empty())
+        return;
+      p.remember();
+      p.chops[p.selected].mode = behaviour.getSelectedId() - 1;
+    };
+    flip.setBounds(638, 426, 112, 28);
+    throwMidi.setBounds(759, 426, 108, 28);
+    flip.onClick = [this] {
+      ScopedLock l(p.lock);
+      if (p.loops.empty())
+        return;
+      p.remember();
+      auto &c = p.chops[p.selected];
+      auto &r = c.settings[jlimit(0, c.count - 1, p.focus)].reverse;
+      r = !r;
+    };
+    throwMidi.setTooltip("Exporta una secuencia MIDI de los cortes en orden.");
+    throwMidi.onClick = [this] {
+      chooser = std::make_unique<FileChooser>(
+          "Guardar secuencia MIDI",
+          File::getSpecialLocation(File::userMusicDirectory)
+              .getChildFile("LOOPS MAKER.mid"),
+          "*.mid");
+      chooser->launchAsync(
+          FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles,
+          [this](const FileChooser &fc) {
+            auto file = fc.getResult();
+            if (file == File())
+              return;
+            file = file.withFileExtension("mid").getNonexistentSibling();
+            ScopedLock l(p.lock);
+            if (!p.loops.empty())
+              p.msg = p.midiFile(file) ? "MIDI guardado: " + file.getFileName()
+                                       : "No se pudo guardar";
+          });
+    };
+    autoBtn.setBounds(509, 593, 103, 30);
+    uniform.setBounds(619, 593, 110, 30);
+    undoBtn.setBounds(737, 593, 131, 30);
+    less.setBounds(385, 426, 32, 28);
+    more.setBounds(424, 426, 32, 28);
+    for (auto *b : {&less, &more})
+      b->onClick = [this, b] {
+        ScopedLock l(p.lock);
+        if (p.loops.empty())
+          return;
+        auto &m = p.chops[p.selected];
+        int i = jlimit(0, m.count - 1, p.focus);
+        zoom = jlimit(1.f, 12.f, zoom * (b == &more ? 1.6f : .625f));
+        origin = jlimit(0.f, 1 - 1 / zoom,
+                        float(m.at[i] + m.at[i + 1]) / (2 * m.at[m.count]) -
+                            .5f / zoom);
+      };
+    addAndMakeVisible(takeName);
+    addAndMakeVisible(takeList);
+    takeList.setTextWhenNothingSelected("Marca una estrella para empezar");
+    takeName.setTextToShowWhenEmpty("Nombre de la nueva toma",
+                                    Colours::lightgrey);
+    takeName.setBounds(45, 473, 381, 32);
+    storeTake.setBounds(45, 514, 381, 33);
+    takeList.setBounds(45, 557, 381, 30);
+    openTake.setBounds(45, 596, 240, 30);
+    folderBtn.setBounds(293, 596, 133, 30);
+    openTake.setTooltip("Sustituye el lote por el favorito guardado.");
+    storeTake.onClick = [this] { p.archive(takeName.getText()); };
+    openTake.onClick = [this] {
+      int k = takeList.getSelectedItemIndex();
+      if (k >= 0 && k < takes.size())
+        p.recallTake(takes[k]);
+    };
+    folderBtn.onClick = [this] {
+      auto dir = p.bank();
+      if (dir.createDirectory().wasOk())
+        dir.startAsProcess();
+    };
+    timeScale.setBounds(597, 468, 267, 32);
+  }
+  void update3(bool ready) {
+    for (auto *b : {&applyFX, &storeTake, &throwMidi, &flip, &less, &more})
+      b->setEnabled(ready);
+    for (auto *k : {&note, &pitch, &volume})
+      k->setEnabled(ready);
+    behaviour.setEnabled(ready);
+    if (tabNow == 4 && seenBank != p.bankVersion.load())
+      refreshBank();
+    openTake.setEnabled(!p.busy && !takes.isEmpty());
+    auto &m = p.chops[p.selected];
+    int i = jlimit(0, m.count - 1, p.focus);
+    auto &e = m.settings[i];
+    if (!note.isMouseButtonDown())
+      note.setValue(e.note, dontSendNotification);
+    if (!volume.isMouseButtonDown())
+      volume.setValue(e.level, dontSendNotification);
+    if (!pitch.isMouseButtonDown())
+      pitch.setValue(e.pitch, dontSendNotification);
+    behaviour.setSelectedId(m.mode + 1, dontSendNotification);
+    flip.setButtonText(e.reverse ? "Reversa ON" : "Reversa");
+    auto &fx = p.mixState[p.selected];
+    compareFX.setEnabled(ready && fx.wet != nullptr);
+    compareFX.setButtonText(fx.bypass ? "Escuchar FX" : "Original");
+    level[0] = jmax(p.meterL.load(), level[0] * .86f);
+    level[1] = jmax(p.meterR.load(), level[1] * .86f);
+  }
+
   void page(int tab) {
+    tabNow = tab;
+    buttons[1].setTooltip(tab == 5
+                              ? "Avanza y escucha sin cambiar el lote. Para "
+                                "generar, vuelve a Crear."
+                              : "Crea un lote nuevo y sustituye el actual.");
+    for (auto *b : {&activeList, &topList, &trash, &drop, &restoreAll})
+      b->setVisible(tab == 5);
+    if (tab == 5)
+      switchList(0);
+    else
+      lotFilter = 0;
     easy = tab == 0;
     studio = tab == 2;
     for (auto *b : {&autoBtn, &uniform, &undoBtn})
       b->setVisible(studio);
     int i = 0;
-    for (auto *item : {&basic, &advanced, &view}) {
+    for (auto *item : {&basic, &advanced, &view, &fxTab, &bankTab, &lot}) {
       bool current = i++ == tab;
       item->setColour(TextButton::buttonColourId,
-                      current ? skin.mint : Colour(0xff30343b));
+                      current ? skin.mint : Colour(0xff2b2b3c));
       item->setColour(TextButton::textColourOffId,
                       current ? skin.ink : skin.paper);
     }
     for (int j = 0; j < 8; j++) {
-      knobs[j].setVisible(!studio && (!easy || j == 1 || j == 2));
+      knobs[j].setVisible(tab < 2 && (!easy || j == 1 || j == 2));
       knobs[j].setBounds(easy ? 608 : 188 + 442 * (j / 4),
                          easy ? 510 + j * 39 : 470 + 40 * (j % 4),
                          easy ? 260 : 239, 30);
@@ -1160,7 +1894,8 @@ class Panel : public AudioProcessorEditor,
     for (Component *c : std::array<Component *, 4>{&timeScale, &presetName,
                                                    &storeBtn, &userList})
       c->setVisible(studio);
-    presets.setVisible(!studio);
+    visible3();
+    presets.setVisible(tab < 2);
     presets.setBounds(easy ? 487 : 44, easy ? 462 : 658, easy ? 381 : 210, 35);
     repaint();
   }
@@ -1180,10 +1915,9 @@ class Panel : public AudioProcessorEditor,
   Skin skin;
   ComboBox presets;
   TooltipWindow tips{this, 450};
-  Image logo =
-      ImageCache::getFromMemory(BinaryData::logo_png, BinaryData::logo_pngSize);
+
   std::weak_ptr<Buf> cached;
-  float peaks[412]{};
+  float peaks[412]{}, lastZoom = 0, lastOrigin = 0;
   Slider knobs[8];
   TextButton star{"Favorito"}, redo{"Rehacer uno"},
       marked{"Exportar favoritos"}, reset{"Todo"};
@@ -1253,11 +1987,28 @@ class Panel : public AudioProcessorEditor,
     }
     if (i == 1) {
       ScopedLock guard(p.lock);
+      if (tabNow == 5) {
+        if (p.busy)
+          return;
+        if (p.loops.empty()) {
+          page(0);
+          return;
+        }
+        if (lotFilter == 2 ||
+            (lotFilter == 1 &&
+             std::count(p.stars.begin(), p.stars.end(), true) == 0))
+          switchList(0);
+        action(4);
+        p.playing = true;
+        return;
+      }
       if (p.cfg.sync && p.host.load() == 0) {
         ScopedLock l(p.lock);
         p.msg = "Pulsa Play en FL o usa BPM manual";
         return;
       }
+      lastBatch = p.batchID;
+      openAfterGenerate = true;
       if (p.ai && !p.matches())
         p.separate({}, true);
       else
@@ -1279,7 +2030,7 @@ class Panel : public AudioProcessorEditor,
     if (i == 2 || i == 4) {
       p.listening = false;
       p.silence();
-      p.selected = (p.selected + n + (i == 2 ? -1 : 1)) % n;
+      p.stepLoop(i == 2 ? -1 : 1, lotFilter == 1);
     }
     if (i == 3) {
       p.listening = false;
@@ -1307,6 +2058,31 @@ class Panel : public AudioProcessorEditor,
     knobs[0].setEnabled(!sync.getToggleState());
     bool ready = !p.loops.empty() && !p.busy;
     int count = (int)std::count(p.stars.begin(), p.stars.end(), true);
+    if (lastBatch != p.batchID) {
+      if (openAfterGenerate && !p.loops.empty() && p.loops.size() >= 4)
+        page(5);
+      lastBatch = p.batchID;
+      openAfterGenerate = false;
+      zoom = 1;
+      origin = 0;
+      if (tabNow == 5)
+        switchList(0);
+    }
+    if (!p.busy)
+      openAfterGenerate = false;
+    if (ready && previousTake.lock() != p.loops[p.selected]) {
+      previousTake = p.loops[p.selected];
+      for (int j = 0; j < 8; j++)
+        rack[j].setValue(p.mixState[p.selected].rack[j], dontSendNotification);
+    }
+    drop.setEnabled(ready && !p.stars[p.selected] && p.kept() > 1);
+    restoreAll.setEnabled(!p.busy);
+    activeList.setButtonText("Activas " + String(p.kept()));
+    trash.setButtonText("Papelera " + String((int)p.loops.size() - p.kept()));
+    buttons[8].setButtonText(p.kept() == (int)p.loops.size()
+                                 ? "Exportar todos"
+                                 : "Exportar activas");
+    update3(ready);
     star.setEnabled(ready);
     redo.setEnabled(ready && !p.stars[p.selected]);
     autoBtn.setEnabled(ready);
@@ -1318,11 +2094,12 @@ class Panel : public AudioProcessorEditor,
                    p.stars[p.selected] ? skin.hot : skin.paper);
     marked.setButtonText("Exportar favoritos (" + String(count) + ")");
     marked.setEnabled(ready && count > 0);
+    topList.setButtonText("Favoritas " + String(count));
     for (int k = 0; k < 3; k++) {
       bool active = k == (!p.ai ? 2 : p.vocal ? 1 : 0);
       modes[k].setEnabled(!p.busy);
       modes[k].setColour(TextButton::buttonColourId,
-                         active ? skin.mint : Colour(0xff373c44));
+                         active ? skin.mint : Colour(0xff343447));
       modes[k].setColour(TextButton::textColourOffId,
                          active ? skin.ink : skin.paper);
     }
@@ -1335,6 +2112,13 @@ class Panel : public AudioProcessorEditor,
     buttons[1].setButtonText(p.busy                 ? "Procesando..."
                              : p.ai && !p.matches() ? "Separar y sacar loops"
                                                     : "Sacar loops");
+    if (tabNow == 5 && !p.busy) {
+      buttons[1].setEnabled(true);
+      buttons[1].setButtonText(!ready ? "Ir a Crear"
+                               : lotFilter == 1 && count
+                                   ? "Siguiente favorita"
+                                   : "Escuchar siguiente");
+    }
     knobs[4].setEnabled(!p.ai);
     if (p.listening && !p.matches())
       p.listening = false;
@@ -1345,12 +2129,12 @@ class Panel : public AudioProcessorEditor,
   }
 
 public:
-  Panel(Plugin &proc) : AudioProcessorEditor(proc), p(proc) {
+  Panel(Plugin &proc) : p(proc) {
     setLookAndFeel(&skin);
     setSize(914, 746);
     for (auto *b : {&star, &redo, &marked, &reset}) {
       addAndMakeVisible(b);
-      b->setColour(TextButton::buttonColourId, Colour(0xff363a40));
+      b->setColour(TextButton::buttonColourId, Colour(0xff353548));
       b->setColour(TextButton::textColourOffId, skin.paper);
     }
     star.setBounds(44, 353, 115, 33);
@@ -1362,17 +2146,13 @@ public:
       p.cfg.left = 0;
       p.cfg.right = 1;
     };
-    star.onClick = [this] {
-      ScopedLock l(p.lock);
-      if (!p.busy && !p.loops.empty())
-        p.stars[p.selected] = !p.stars[p.selected];
-    };
+    star.onClick = [this] { changeStar(); };
     marked.onClick = [this] { browse(3); };
     redo.onClick = [this] { p.reroll(); };
     redo.setTooltip(
         "Sustituye el loop actual. Conserva el tempo y los compases del lote.");
-    star.setTooltip("Protege este loop de Rehacer uno. Exporta antes de "
-                    "generar otro lote.");
+    star.setTooltip("Guarda el WAV y sus cortes en el banco. Al desmarcarlo se "
+                    "conserva el archivo.");
     int lo[] = {40, 1, 1, -12, 0, 0, 0, 1},
         hi[] = {240, 8, 32, 12, 100, 100, 999, 4};
     StringArray hints{
@@ -1444,7 +2224,7 @@ public:
                   xy[i][2], i == 1 ? 44 : 34);
       bool hot = i == 1 || i == 3;
       b.setColour(TextButton::buttonColourId,
-                  hot ? skin.hot : Colour(0xff383c44));
+                  hot ? skin.hot : Colour(0xff363648));
       b.setColour(TextButton::textColourOffId, hot ? skin.ink : skin.paper);
       b.onClick = [this, i] { action(i); };
     }
@@ -1457,7 +2237,7 @@ public:
     if (p.cfg.v[3] == -3 && p.cfg.v[7] == 1 && p.cfg.v[5] == 25 &&
         p.cfg.stretch == 100)
       presets.setSelectedId(1, dontSendNotification);
-    presets.setColour(ComboBox::backgroundColourId, Colour(0xff30343b));
+    presets.setColour(ComboBox::backgroundColourId, Colour(0xff2b2b3c));
     presets.setColour(ComboBox::outlineColourId, Colours::transparentBlack);
     presets.onChange = [this] {
       int recipes[][7] = {{8, 20, -3, 75, 25, 0, 1},
@@ -1489,7 +2269,7 @@ public:
     for (auto *field : {&bpmField, &keyField}) {
       addAndMakeVisible(field);
       field->setEditable(false, true, true);
-      field->setColour(Label::backgroundColourId, Colour(0xff24272c));
+      field->setColour(Label::backgroundColourId, Colour(0xff222234));
       field->setColour(Label::textColourId,
                        field == &bpmField ? skin.hot : skin.mint);
       field->setFont(skin.face(17, true));
@@ -1572,8 +2352,7 @@ public:
     useBtn.setTooltip(
         "Compara las dos mezclas durante un fragmento de hasta 15 segundos.");
     openStems.setTooltip("Abre la carpeta con los dos WAV separados.");
-    buttons[1].setTooltip(
-        "Crea un lote nuevo. Exporta tus favoritos antes de sustituirlo.");
+    buttons[1].setTooltip("Crea un lote nuevo. Sustituye el lote actual.");
     addAndMakeVisible(presetName);
     presetName.setBounds(508, 562, 209, 29);
     presetName.setTextToShowWhenEmpty("Nombre del preset", Colours::lightgrey);
@@ -1587,7 +2366,7 @@ public:
     for (auto *b : {&autoBtn, &uniform, &undoBtn}) {
       addAndMakeVisible(b);
       b->setColour(TextButton::buttonColourId,
-                   b == &autoBtn ? skin.mint : Colour(0xff363a40));
+                   b == &autoBtn ? skin.mint : Colour(0xff353548));
       b->setColour(TextButton::textColourOffId,
                    b == &autoBtn ? skin.ink : skin.paper);
     }
@@ -1602,7 +2381,8 @@ public:
       if (p.loops.empty())
         return;
       p.remember();
-      p.chops[p.selected].detect(*p.loops[p.selected]);
+      p.chops[p.selected].detect(*p.loops[p.selected],
+                                 int(sensitivity.getValue()));
       p.msg = "12 cortes ajustados a los ataques";
     };
     uniform.onClick = [this] {
@@ -1621,6 +2401,8 @@ public:
       std::swap(p.chops[p.selected], p.previous[p.selected]);
       p.msg = "Marcas intercambiadas";
     };
+    setup3();
+    lotSetup();
     page(0);
     timerCallback();
     startTimerHz(24);
@@ -1645,6 +2427,37 @@ public:
     handle = 0;
     mouseKey = -1;
     marker = -1;
+    dragging = false;
+    if (tabNow == 5 && !p.busy) {
+      if (e.x >= 561 && e.x < 871 && e.y >= 427 && e.y < 457) {
+        handle = 6;
+        return;
+      }
+      if (e.x >= 44 && e.x < 868 && e.y >= 467 && e.y < 623) {
+        int cell = (e.y - 467) / 39 * 8 + (e.x - 44) / 103,
+            i = visibleIndex(cell);
+        if (i < 0)
+          return;
+        if (lotFilter == 2) {
+          p.discard(i);
+          return;
+        }
+        int local = (e.x - 44) % 103;
+        if (e.mods.isRightButtonDown() || local >= 78) {
+          p.discard(i);
+          return;
+        }
+        if (local >= 54) {
+          if (i != p.selected)
+            p.selectLoop(i, p.playing);
+          changeStar();
+          return;
+        }
+        p.selectLoop(i, i != p.selected || !p.playing);
+        handle = 3;
+        return;
+      }
+    }
     if (studio && !p.loops.empty() && e.x >= 44 && e.x < 869 && e.y >= 216 &&
         e.y < 292) {
       if (p.busy)
@@ -1675,7 +2488,7 @@ public:
       if (mouseKey < m.count) {
         p.remember();
         m.muted[mouseKey] = !m.muted[mouseKey];
-        p.msg = midiLabels[mouseKey] +
+        p.msg = noteName(m.settings[mouseKey].note) +
                 (m.muted[mouseKey] ? " silenciada" : " activa");
       }
       mouseKey = -1;
@@ -1722,6 +2535,14 @@ public:
       }
       return;
     }
+    if (handle == 6 && !dragging && e.getDistanceFromDragStart() > 4) {
+      dragging = true;
+      auto paths = p.favouriteFiles();
+      if (!paths.isEmpty())
+        DragAndDropContainer::performExternalDragDropOfFiles(paths, false,
+                                                             this);
+      return;
+    }
     if (handle == 3 && !dragging && e.getDistanceFromDragStart() > 4) {
       dragging = true;
       auto file = p.dragCopy();
@@ -1750,6 +2571,13 @@ public:
     recall(0);
     return p.cfg.stretch == 125;
   }
+  void showRack(Rack vals) {
+    page(3);
+    for (int j = 0; j < 8; j++)
+      rack[j].setValue(vals[j], dontSendNotification);
+  }
+  void showBank() { page(4); }
+  void showLot() { page(5); }
   void showStudio() { page(2); }
   void showEasy() { page(0); }
   void refresh() { timerCallback(); }
@@ -1761,6 +2589,9 @@ public:
       std::array<float, 412> overview;
       std::vector<Ptr> loops;
       bool listening, busy, playing;
+      int focus, quality;
+      std::array<bool, 32> stars{}, dropped{};
+      int scores[32]{};
       int selected, source, sources[32]{};
       Chops chops[32];
       Plugin::Voice voices[12];
@@ -1769,6 +2600,12 @@ public:
     {
       ScopedLock l(p.lock);
       frame.cfg = p.cfg;
+      frame.stars = p.stars;
+      frame.dropped = p.dropped;
+      for (int i = 0; i < 32; i++)
+        frame.scores[i] = p.mixState[i].quality;
+      frame.focus = jlimit(0, p.chops[p.selected].count - 1, p.focus);
+      frame.quality = p.mixState[p.selected].quality;
       frame.used = p.used;
       frame.info = p.info;
       frame.msg = p.msg;
@@ -1788,7 +2625,7 @@ public:
     }
     auto muted = Colour(0xffb0b6c1), paper = skin.paper, orange = skin.hot,
          mint = skin.mint;
-    g.fillAll(Colour(0xff121417));
+    g.fillAll(Colour(0xff101017));
     auto txt = [&](String text, int x, int y, int width, float size,
                    Colour colour, bool bold = false) {
       g.setColour(colour);
@@ -1796,26 +2633,44 @@ public:
       g.drawText(text, x, y, width, 30, Justification::centredLeft, true);
     };
     auto card = [&](float x, float y, float w, float h) {
-      g.setColour(Colour(0xff202328));
+      g.setColour(Colour(0xff1d1d2b));
       g.fillRoundedRectangle(x, y, w, h, 13);
+      g.setColour(Colour(0xff303042));
+      g.drawRoundedRectangle(x, y, w, h, 13, 1);
     };
-    g.drawImageWithin(logo, 25, 7, 54, 62, RectanglePlacement::centred);
-    txt("LOOPS MAKER", 89, 14, 223, 29, paper, true);
-    txt(JucePlugin_IsSynth ? "papielguapo    /    INSTRUMENT"
-                           : "papielguapo    /    FX",
-        91, 39, 200, 15, orange, true);
+    {
+      Graphics::ScopedSaveState gstate(g);
+      g.addTransform(AffineTransform::rotation(-.62f, 44, 37));
+      for (int k = 0; k < 2; k++) {
+        g.setColour(k ? mint : orange);
+        g.drawRoundedRectangle(24.f + k * 14, 22.f, 25.f, 34.f, 12.f, 5.f);
+      }
+    }
+    txt("LOOPS MAKER", 73, 13, 129, 20, paper, true);
+    txt(JucePlugin_IsSynth ? "papielguapo / INST" : "papielguapo / FX", 74, 36,
+        128, 12, mint, true);
     txt("BPM", 620, 4, 100, 13, muted, true);
     txt("KEY  /  REFERENCIA", 738, 4, 167, 13, muted, true);
     card(25, 79, 864, 326);
     txt(frame.cfg.path.isEmpty() ? String::fromUTF8("Arrastra una canción aquí")
                                  : File(frame.cfg.path).getFileName(),
-        45, 86, 675, 18, paper, true);
+        45, 86, 378, 18, paper, true);
     txt(frame.info.isEmpty()
             ? String::fromUTF8("WAV   •   MP3   •   FLAC   •   AIFF   •   OGG")
             : frame.info,
-        45, 109, 669, 15, mint);
-    g.setColour(Colour(0xff14171b));
+        45, 109, 384, 15, mint);
+    g.setColour(Colour(0xff12121e));
     g.fillRoundedRectangle(44, 143, 578, 42, 5);
+    for (int c = 0; c < 2; c++)
+      for (int j = 0; j < 24; j++) {
+        g.setColour(level[c] > powf(10.f, (j - 23) * .08f)
+                        ? (j >= 22 ? Colour(0xffff8367) : orange)
+                        : Colour(0xff383849));
+        g.fillRoundedRectangle(584.f + j * 6, 101.f + c * 10, 4, 6, 1);
+      }
+    if (!frame.loops.empty())
+      txt("Afinidad   " + String(frame.quality) + "/100", 433, 94, 144, 14,
+          mint, true);
     if (frame.duration > 0) {
       float l = 45 + 574 * frame.cfg.left, r = 45 + 574 * frame.cfg.right;
       g.setColour(orange.withAlpha(.12f));
@@ -1854,7 +2709,7 @@ public:
     {
       Graphics::ScopedSaveState saveState(g);
       g.setOrigin(0, 72);
-      g.setColour(Colour(0xff14171b));
+      g.setColour(Colour(0xff12121e));
       g.fillRoundedRectangle(44, 144, 825, 76, 6);
       if (!studio)
         for (int i = 1; i < 16; i++) {
@@ -1864,58 +2719,83 @@ public:
       if (!frame.loops.empty()) {
         auto &a = *frame.loops[frame.selected];
         int n = a.getNumSamples();
-        if (cached.lock() != frame.loops[frame.selected]) {
-          for (int i = 0; i < 412; i++)
-            peaks[i] = a.getMagnitude(i * n / 412, n / 412);
+        double scale = studio ? zoom : 1, base = studio ? origin : 0;
+        if (cached.lock() != frame.loops[frame.selected] || scale != lastZoom ||
+            base != lastOrigin) {
+          lastZoom = float(scale);
+          lastOrigin = float(base);
+          for (int i = 0; i < 412; i++) {
+            int q = jlimit(0, n - 1, int((base + i / (412. * scale)) * n));
+            peaks[i] = a.getMagnitude(
+                q, jmin(n - q, jmax(1, int(n / (412. * scale)))));
+          }
           cached = frame.loops[frame.selected];
         }
-        auto &m = frame.chops[frame.selected];
-        if (studio) {
-          for (int k = 0; k < m.count; k++) {
-            int x = 44 + int(825. * m.at[k] / n),
-                right = 44 + int(825. * m.at[k + 1] / n);
-            bool lit = frame.voices[k].pos >= 0;
-            g.setColour(lit          ? orange.withAlpha(.25f)
-                        : m.muted[k] ? Colour(0xff191a1c)
-                                     : Colour(k % 2 ? 0xff263038 : 0xff1a2529));
-            g.fillRect(x, 144, right - x, 76);
-            g.setColour(lit ? orange : mint);
-            if (m.muted[k])
-              g.setColour(muted);
-            g.setFont(skin.face(13, true));
-            g.drawText(midiLabels[k] +
-                           (right - x >= 56 ? "  " + String(60 + k) : String()),
-                       x + 1, 145, right - x - 2, 18, Justification::centred,
-                       false);
-          }
-        }
-        for (int i = 0; i < 412; i++) {
-          int k = m.find(i * n / 412);
-          float h = (studio ? 27 : 38) * peaks[i], mid = studio ? 191.f : 182.f;
-          bool active = frame.voices[k].pos >= 0;
-          g.setColour(studio ? (m.muted[k] ? muted.withAlpha(.35f)
-                                : active   ? orange
-                                           : mint)
-                             : (i * n / 412 < frame.cursor ? orange : mint));
-          g.drawVerticalLine(45 + 2 * i, mid - h, mid + 1 + h);
-        }
-        if (studio)
-          for (int k = 0; k < m.count; k++) {
-            float x = 44 + 825.f * m.at[k] / n;
-            if (k > 0) {
-              g.setColour(paper.withAlpha(.72f));
-              g.drawVerticalLine(int(x), 145, 220);
-              g.fillRoundedRectangle(x - 3, 144, 6, 9, 2);
-            }
-            if (frame.voices[k].pos >= 0) {
-              g.setColour(paper);
-              g.drawVerticalLine(int(x + 825 * frame.voices[k].pos / n), 163,
-                                 219);
+        {
+          Graphics::ScopedSaveState region(g);
+          g.reduceClipRegion(44, 144, 825, 76);
+          auto &m = frame.chops[frame.selected];
+          auto zoneColour = [&](int k) {
+            return Colour::fromHSV(std::fmod(.60f + .137f * k, 1.f), .48f, .98f,
+                                   1.f);
+          };
+          if (studio) {
+            for (int k = 0; k < m.count; k++) {
+              int x = 44 + int(825. * scale * (double(m.at[k]) / n - base)),
+                  right =
+                      44 + int(825. * scale * (double(m.at[k + 1]) / n - base));
+              bool lit = frame.voices[k].pos >= 0;
+              g.setColour(lit          ? orange.withAlpha(.25f)
+                          : m.muted[k] ? Colour(0xff191a1c)
+                                       : zoneColour(k).withAlpha(
+                                             k == frame.focus ? .30f : .10f));
+              g.fillRect(x, 144, right - x, 76);
+              g.setColour(lit ? orange : zoneColour(k));
+              if (m.muted[k])
+                g.setColour(muted);
+              g.setFont(skin.face(13, true));
+              g.drawText(
+                  noteName(m.settings[k].note) +
+                      (right - x >= 56 ? "  " + String(m.settings[k].note)
+                                       : String()),
+                  x + 1, 145, right - x - 2, 18, Justification::centred, false);
             }
           }
-        if (!studio || frame.playing) {
-          g.setColour(paper);
-          g.drawVerticalLine(45 + int(823 * frame.cursor / n), 146, 218);
+          for (int i = 0; i < 412; i++) {
+            int k = m.find(int((base + i / (412. * scale)) * n));
+            float h = (studio ? 27 : 38) * peaks[i],
+                  mid = studio ? 191.f : 182.f;
+            bool active = frame.voices[k].pos >= 0;
+            g.setColour(studio ? (m.muted[k] ? muted.withAlpha(.35f)
+                                  : active   ? orange
+                                             : zoneColour(k))
+                               : (i * n / 412 < frame.cursor ? orange : mint));
+            g.drawVerticalLine(45 + 2 * i, mid - h, mid + 1 + h);
+          }
+          if (studio)
+            for (int k = 0; k < m.count; k++) {
+              float x = 44 + 825 * scale * (double(m.at[k]) / n - base);
+              if (k > 0) {
+                g.setColour(paper.withAlpha(.72f));
+                g.drawVerticalLine(int(x), 145, 220);
+                g.fillRoundedRectangle(x - 3, 144, 6, 9, 2);
+              }
+              if (frame.voices[k].pos >= 0) {
+                g.setColour(paper);
+                g.drawVerticalLine(
+                    int(x + 825 * scale *
+                                (m.settings[k].reverse ? m.at[k + 1] - m.at[k] -
+                                                             frame.voices[k].pos
+                                                       : frame.voices[k].pos) /
+                                n),
+                    163, 219);
+              }
+            }
+          if (!studio || frame.playing) {
+            g.setColour(paper);
+            g.drawVerticalLine(
+                45 + int(823 * scale * (frame.cursor / n - base)), 146, 218);
+          }
         }
         txt("Loop  " + String(frame.selected + 1) + " / " +
                 String((int)frame.loops.size()) +
@@ -1937,21 +2817,20 @@ public:
       card(25, 416, 457, 222);
       card(490, 416, 399, 222);
       auto &cut = frame.chops[frame.selected];
-      txt("Piano  /  " + String(cut.count) + " chops", 44, 427, 214, 19, mint,
-          true);
-      txt(JucePlugin_IsSynth ? "MIDI  60 - " + String(59 + cut.count)
-                             : String::fromUTF8("Toca con el ratón"),
-          290, 427, 182, 15, muted);
-      txt("Clic derecho en una tecla para silenciarla o activarla", 44, 449,
-          410, 14, muted);
+      txt("Corte " + String(frame.focus + 1) + "   /   " +
+              noteName(cut.settings[frame.focus].note),
+          44, 425, 200, 18, mint, true);
+      txt("Zoom  " + String(zoom, 1) + "x", 271, 425, 112, 14, muted);
+      txt("Clic derecho: silenciar tecla    /    Rueda: ampliar onda", 44, 447,
+          419, 14, muted);
       for (int i = 0; i < 7; i++) {
         int k = 2 * i - (i > 2 ? 1 : 0);
         g.setColour(k >= cut.count || cut.muted[k] ? Colour(0xff777b83)
                     : frame.voices[k].pos >= 0     ? orange
                                                    : paper);
         g.fillRoundedRectangle(float(44 + 60 * i), 478, 58, 138, 5);
-        txt(k >= cut.count ? "-" : midiLabels[k], 63 + 60 * i, 581, 36, 15,
-            skin.ink, true);
+        txt(k >= cut.count ? "-" : noteName(cut.settings[k].note), 59 + 60 * i,
+            581, 43, 15, skin.ink, true);
       }
       for (int i : {1, 2, 4, 5, 6}) {
         int k = i * 2 - (i > 3 ? 2 : 1);
@@ -1961,11 +2840,12 @@ public:
                     : frame.voices[k].pos >= 0     ? skin.ink
                                                    : paper);
         g.setFont(skin.face(13, true));
-        g.drawText(k >= cut.count ? "-" : midiLabels[k], 26 + 60 * i, 530, 36,
-                   23, Justification::centred, false);
+        g.drawText(k >= cut.count ? "-" : noteName(cut.settings[k].note),
+                   26 + 60 * i, 530, 36, 23, Justification::centred, false);
       }
-      txt("Cortes, tiempo y presets", 508, 420, 360, 18, orange, true);
-      txt("Stretch", 508, 451, 103, 16, paper);
+      StringArray names{"Nota MIDI", "Semitonos", "Volumen %", "Sensibilidad"};
+      for (int j = 0; j < 4; j++)
+        txt(names[j], 509, 459 + j * 32, 110, 14, paper);
     }
     g.setOrigin(0, 116);
     if (easy) {
@@ -1996,7 +2876,7 @@ public:
           487, 404, 383, 14, mint);
       txt("Compases", 487, 433, 120, 16, paper);
       txt("Loops", 487, 472, 120, 16, paper);
-    } else if (!studio) {
+    } else if (tabNow == 1) {
       card(25, 300, 422, 222);
       card(467, 300, 422, 222);
       txt("01    Estructura", 45, 312, 300, 19, orange, true);
@@ -2006,22 +2886,105 @@ public:
         txt(labels[i], 45 + 442 * (i / 4), 354 + 40 * (i % 4), 145, 16,
             knobs[i].isEnabled() ? paper : muted);
     }
-    if (studio) {
-      txt("Doble clic en la onda para quitar o insertar marcas", 508, 407, 370,
-          14, muted);
+    if (tabNow == 3) {
+      card(25, 300, 864, 222);
+      txt("Efectos de la toma", 45, 308, 220, 19, orange, true);
+      txt("Ajusta los controles y pulsa Aplicar FX. El original se conserva en "
+          "esta toma.",
+          285, 309, 580, 14, muted);
+      for (int i = 0; i < 8; i++) {
+        g.setColour(paper);
+        g.setFont(skin.face(15, true));
+        g.drawText(rackNames[i], 42 + 105 * i, 340, 88, 26,
+                   Justification::centred);
+      }
+      txt(String::fromUTF8(
+              "La escucha y la exportación usan la versión activa."),
+          45, 474, 380, 14, muted);
     }
-    txt(frame.msg, easy || studio ? 44 : 268, 545, easy || studio ? 490 : 277,
-        16, muted);
+    if (tabNow == 4) {
+      card(25, 300, 422, 222);
+      card(467, 300, 422, 222);
+      txt("Favoritos   /   " + String(takes.size()), 45, 311, 365, 19, orange,
+          true);
+      txt("Tiempo y presets", 487, 311, 346, 19, mint, true);
+      txt("Stretch", 487, 351, 113, 16, paper);
+      txt(String::fromUTF8("Guardar ajustes de generación"), 508, 410, 361, 15,
+          muted);
+    }
+    if (tabNow == 5) {
+      card(25, 300, 864, 222);
+      int count = int(std::count(frame.stars.begin(), frame.stars.end(), true));
+      g.setColour(count ? skin.hot : Colour(0xff353548));
+      g.fillRoundedRectangle(561, 311, 309, 30, 7);
+      txt("Arrastrar favoritos al DAW  (" + String(count) + ")", 606, 311, 261,
+          15, count ? skin.ink : muted, true);
+      int cell = 0;
+      for (int i = 0; i < int(frame.loops.size()); i++) {
+        if (lotFilter == 2
+                ? !frame.dropped[i]
+                : frame.dropped[i] || (lotFilter == 1 && !frame.stars[i]))
+          continue;
+        int x = 44 + 103 * (cell % 8), y = 351 + 39 * (cell / 8);
+        ++cell;
+        bool sel = frame.selected == i;
+        g.setColour(sel ? Colour(0xff494361) : Colour(0xff302f42));
+        g.fillRoundedRectangle(x, y, 98, 34, 6);
+        if (sel) {
+          g.setColour(mint);
+          g.drawRoundedRectangle(x + .5f, y + .5f, 97, 33, 6, 1.3f);
+        }
+        txt(String(i + 1).paddedLeft('0', 2), x + 6, y + 2, 25, 16,
+            sel ? mint : paper, true);
+        txt(String(frame.scores[i]), x + 31, y + 2, 24, 12, muted);
+        if (lotFilter == 2)
+          txt("+", x + 72, y + 1, 19, 21, mint, true);
+        else {
+          txt(String::fromUTF8(frame.stars[i] ? "★" : "☆"), x + 56, y + 2, 22,
+              18, frame.stars[i] ? orange : muted, true);
+          txt(String::fromUTF8("×"), x + 79, y + 1, 18, 19,
+              frame.stars[i] ? muted.withAlpha(.3f) : Colour(0xffff9a97), true);
+        }
+      }
+      if (!cell)
+        txt(lotFilter == 2   ? "No hay descartes."
+            : lotFilter == 1 ? "Marca tus mejores tomas con la estrella."
+                             : "Genera un lote para comparar las tomas.",
+            59, 384, 720, 17, muted);
+    }
+    txt(frame.msg, tabNow != 1 ? 44 : 268, 545, tabNow != 1 ? 490 : 277, 16,
+        muted);
     g.setColour(Colour(0xff32353a));
     g.drawHorizontalLine(592, 25, 889);
-    txt(String::fromUTF8("Pasa el ratón sobre cada ajuste para ver su función. "
-                         "   •    Doble clic para restablecer."),
-        27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v2.1"), 714, 600, 181, 14,
+    if (tabNow == 5)
+      txt(String::fromUTF8("Número: escuchar o arrastrar    /    ★ guardar    "
+                           "/    × descartar    /    + recuperar"),
+          27, 600, 673, 14, muted);
+    else
+      txt(String::fromUTF8(
+              "Pasa el ratón sobre cada ajuste para ver su función. "
+              "   •    Doble clic para restablecer."),
+          27, 600, 651, 14, muted);
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.0"), 714, 600, 181, 14,
         mint, true);
   }
 };
-AudioProcessorEditor *Plugin::createEditor() { return new Panel(*this); }
+class HostWindow : public AudioProcessorEditor {
+public:
+  Panel panel;
+  HostWindow(Plugin &p) : AudioProcessorEditor(p), panel(p) {
+    addAndMakeVisible(panel);
+    setResizable(true, true);
+    setResizeLimits(640, 522, 1828, 1492);
+    getConstrainer()->setFixedAspectRatio(914. / 746.);
+    setSize(914, 746);
+  }
+  void resized() override {
+    panel.setTransform(
+        AffineTransform::scale(jmin(getWidth() / 914.f, getHeight() / 746.f)));
+  }
+};
+AudioProcessorEditor *Plugin::createEditor() { return new HostWindow(*this); }
 AudioProcessor *JUCE_CALLTYPE createPluginFilter() { return new Plugin(); }
 
 int runLoopsTest() {
@@ -2031,7 +2994,7 @@ int runLoopsTest() {
   AudioFormatManager fm;
   fm.registerBasicFormats();
   auto snap = [&](String path) {
-    static_cast<Panel *>(ui.get())->refresh();
+    (&static_cast<HostWindow *>(ui.get())->panel)->refresh();
     auto image = ui->createComponentSnapshot(ui->getLocalBounds(), true, 1.5f);
     FileOutputStream stream(
         File::getCurrentWorkingDirectory().getChildFile(path));
@@ -2056,8 +3019,9 @@ int runLoopsTest() {
       Plugin::keyID("Gb menor") != 19 || Plugin::keyID("bad") != -1)
     return 23;
   p.cfg.v[2] = 20;
-  if (!static_cast<Panel *>(ui.get())->checkPreset(
-          file.getParentDirectory().getChildFile("test-presets")))
+  if (!(&static_cast<HostWindow *>(ui.get())->panel)
+           ->checkPreset(
+               file.getParentDirectory().getChildFile("test-presets")))
     return 15;
   std::cout << "Preset OK" << std::endl;
   if (SystemStats::getEnvironmentVariable("LOOPS_CHECK_AI", "") == "1") {
@@ -2165,7 +3129,7 @@ int runLoopsTest() {
     return 3;
   p.cursor = p.loops[0]->getNumSamples() * .32;
   snap(JucePlugin_IsSynth ? "instrument-loops.png" : "loops.png");
-  static_cast<Panel *>(ui.get())->showStudio();
+  (&static_cast<HostWindow *>(ui.get())->panel)->showStudio();
   auto &slices = p.chops[0];
   int size = p.loops[0]->getNumSamples();
   slices.detect(*p.loops[0]);
@@ -2231,5 +3195,108 @@ int runLoopsTest() {
   while (p.busy)
     Thread::sleep(20);
   std::cout << p.msg.toStdString() << std::endl;
-  return p.msg.startsWith("Guardado") ? 0 : 4;
+  if (!p.msg.startsWith("Guardado"))
+    return 4;
+  auto &panel = static_cast<HostWindow *>(ui.get())->panel;
+  auto dry = p.loops[0];
+  auto a = describe(*dry);
+  Profile b = a;
+  b.quality -= 3;
+  for (auto &x : b.fingerprint)
+    x += .8f;
+  auto ord = rankTakes({a, a, b});
+  if (ord.size() != 3 || ord[1] != 2)
+    return 41;
+  std::cout << "Ranking OK " << a.quality << std::endl;
+  for (int k = 0; k < 8; k++) {
+    Rack single{};
+    single[k] = 60;
+    auto processed = processRack(dry, single, p.used.tempo);
+    if (processed->getNumSamples() != size ||
+        processed->getMagnitude(0, size) > .951f)
+      return 42;
+    double diff = 0;
+    for (int j = 0; j < size; j += 21)
+      diff += std::abs(processed->getSample(0, j) - dry->getSample(0, j));
+    std::cout << "FX " << k << " diff " << diff << std::endl;
+    if (!std::isfinite(diff) || (k != 7 && diff < .0001))
+      return 43;
+  }
+  Rack values{35, 12, 42, 18, 26, 38, 22, 47};
+  p.applyRack(values);
+  while (p.busy)
+    Thread::sleep(20);
+  auto wet = p.loops[0];
+  p.compare();
+  if (p.loops[0] != dry)
+    return 44;
+  p.compare();
+  if (p.loops[0] != wet)
+    return 45;
+  panel.showRack(values);
+  snap("rack.png");
+  slices.assign(0, 48);
+  slices.settings[0].reverse = true;
+  slices.settings[0].pitch = 4;
+  slices.settings[0].level = 83;
+  p.silence();
+  slices.mode = 1;
+  p.hit(0, 1);
+  p.hit(0, 0);
+  if (p.voices[0].release)
+    return 46;
+  slices.mode = 2;
+  p.hit(1, 1);
+  if (p.voices[0].pos >= 0)
+    return 47;
+  p.silence();
+  auto dir =
+      file.getParentDirectory().getNonexistentChildFile("bank-test", "", true);
+  p.testBank = dir;
+  p.archive("Nocturno");
+  while (p.busy)
+    Thread::sleep(20);
+  if (!p.midiFile(dir.getChildFile("slices.mid")))
+    return 48;
+  auto list = dir.findChildFiles(File::findFiles, false, "*.wav");
+  if (list.size() != 1)
+    return 49;
+  p.discard(2);
+  p.discard(7);
+  p.discard(11);
+  p.discard(0);
+  if (p.kept() != 17 || p.dropped[0])
+    return 51;
+  p.selectLoop(1, false);
+  p.stepLoop(1);
+  if (p.selected != 3)
+    return 52;
+  p.selectLoop(0, false);
+  auto drag = p.favouriteFiles(dir.getChildFile("group"));
+  if (drag.size() != 2 || !File(drag[0]).existsAsFile() ||
+      !File(drag[1]).existsAsFile())
+    return 53;
+  p.save(dir, true);
+  while (p.busy)
+    Thread::sleep(10);
+  if (dir.findChildFiles(File::findFiles, true, "*.wav").size() != 19)
+    return 54;
+  p.msg = "17 tomas activas. Dos favoritas listas para arrastrar.";
+  panel.showLot();
+  snap("lote.png");
+  p.discard(2);
+  if (p.kept() != 18)
+    return 55;
+  std::cout << "Discard + restore + drag group + export 17 OK" << std::endl;
+  panel.showBank();
+  snap("banco.png");
+  p.recallTake(list[0]);
+  while (p.busy)
+    Thread::sleep(20);
+  if (p.loops.size() != 1 || p.chops[0].findNote(48) != 0 ||
+      !p.chops[0].settings[0].reverse || p.chops[0].settings[0].pitch != 4 ||
+      p.chops[0].mode != 2)
+    return 50;
+  std::cout << "FX A/B + MIDI file + bank round trip OK" << std::endl;
+  return 0;
 }
