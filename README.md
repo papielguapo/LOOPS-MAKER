@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · VST3 de efecto · Windows x64 · v1.1.0**
+**papielguapo · VST3 de efecto · Windows x64 · v1.2.0**
 
 Convierte una canción en hasta 32 loops de 1 a 8 compases. Escucha las variaciones sobre la forma de onda y exporta tus favoritas al tempo del proyecto. Todo se procesa en tu equipo, sin conexión. El plugin no añade batería ni 808.
 
@@ -16,6 +16,13 @@ Convierte una canción en hasta 32 loops de 1 a 8 compases. Escucha las variacio
 4. Si el tempo no aparece, pulsa Play en el proyecto. Si la escucha se interrumpe por inactividad, revisa Smart disable en el wrapper.
 
 LOOPS MAKER tiene un identificador distinto al de Sombra Loops. Ambas versiones pueden coexistir.
+
+## Novedades de la versión 1.2
+
+- **Tramo de origen**. Arrastra los extremos naranjas de la onda superior para elegir de dónde se extraen los cortes. Los tiempos se indican en minutos, segundos y décimas. Pulsa **Todo** para recuperar la canción completa. Cambiar la selección afecta al siguiente lote o a la siguiente alternativa. El análisis global de BPM y tonalidad no cambia.
+- **Favorito**. La estrella protege la toma actual frente a **Rehacer uno**. Usa **Exportar favoritos** para guardar solo las marcadas. Las estrellas pertenecen al lote actual y se pierden al abrir otro archivo, generar un lote nuevo o cerrar el proyecto.
+- **Rehacer uno**. Prueba otra variación en la posición seleccionada. Usa la región, semitonos, reducción de batería, reversa y cortes actuales. Conserva el tempo y la duración del lote. Desmarca la estrella para sustituir un favorito.
+- **Arrastrar WAV al Playlist**. Arrastra desde el botón verde al Playlist de FL Studio. Cada intento crea un WAV permanente en la carpeta de Música de Windows, dentro de LOOPS MAKER/Playlist. Conserva esos archivos si el proyecto los usa. Si el host bloquea el arrastre, usa Exportar uno.
 
 ## Tu primer lote
 
@@ -57,6 +64,6 @@ cmake -S . -B build -A x64 -DJUCE_DIR="C:/ruta/JUCE"
 cmake --build build --config Release --target LoopsMaker_VST3 Check
 ~~~
 
-El paquete queda en **build/LoopsMaker_artefacts/Release/VST3**. Para reproducir la prueba, usa una carpeta de trabajo vacía con un MP3 propio de varios minutos llamado **test.mpeg** y ejecuta **build/Release/Check.exe** desde ella. Genera dos capturas y veinte WAV con tempo simulado de 137,5 BPM. La prueba no sustituye la comprobación en un DAW. No se distribuye el audio de prueba.
+El paquete queda en **build/LoopsMaker_artefacts/Release/VST3**. Para reproducir la prueba, usa una carpeta de trabajo vacía con un MP3 propio de varios minutos llamado **test.mpeg** y ejecuta **build/Release/Check.exe** desde ella. Comprueba el bloqueo de favoritos y la regeneración individual. Genera dos capturas, un WAV de arrastre, dos favoritos y un lote de veinte WAV con tempo simulado de 137,5 BPM. La prueba no sustituye la comprobación en un DAW. No se distribuye el audio de prueba.
 
 Desarrollo por **papielguapo**. Logo BigFruit de Image-Line, utilizado con permiso según el autor del proyecto. Proyecto independiente de Image-Line.

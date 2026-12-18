@@ -5,6 +5,7 @@ using namespace juce;
 using Buf = AudioBuffer<float>;
 using Ptr = std::shared_ptr<Buf>;
 struct Settings {
+  double left = 0, right = 1;
   String path;
   double tempo = 140;
   bool sync = true;
@@ -68,12 +69,14 @@ Ptr render(AudioFormatReader &rd, Settings s, int index) {
   int span = (len + parts - 1) / parts;
   int search = round(rd.sampleRate * .45);
   int needed = ceil(span * unique * step) + 4 + search;
-  if (rd.lengthInSamples < 64 || needed > 30000000)
+  int64 first = int64(rd.lengthInSamples * s.left),
+        available = int64(rd.lengthInSamples * s.right) - first;
+  if (available < 64 || needed > 30000000)
     return {};
-  int size = (int)jmin<int64>(rd.lengthInSamples, needed);
+  int size = (int)jmin<int64>(available, needed);
   Random rng(1731 + index * 7919 + v[6] * 373);
-  int64 start = (int64)((rd.lengthInSamples - size) *
-                        (index + 0.65 * rng.nextDouble()) / v[2]);
+  int64 start = first + (int64)((available - size) *
+                                (index + 0.65 * rng.nextDouble()) / v[2]);
   Buf input(2, size);
   if (!rd.read(&input, 0, size, start, true, true))
     return {};
@@ -211,6 +214,65 @@ public:
   Settings cfg, used;
   std::atomic<double> host{0};
   String info;
+  std::array<float, 412> overview{};
+  double duration = 0;
+  std::array<bool, 32> stars{};
+  int variation = 0;
+  void reroll() {
+    ScopedLock l(lock);
+    if (loops.empty() || stars[selected] || busy.exchange(true))
+      return;
+    auto s = used;
+    s.v[6] = (s.v[6] + ++variation) % 1000;
+    s.left = cfg.left;
+    s.right = cfg.right;
+    for (int k : {3, 4, 5, 7})
+      s.v[k] = cfg.v[k];
+    cancel = false;
+    msg = "Creando alternativa...";
+    pool.addJob([this, s, i = selected]() {
+      AudioFormatManager fm;
+      fm.registerBasicFormats();
+      std::unique_ptr<AudioFormatReader> rd(
+          fm.createReaderFor(File(s.path).createInputStream()));
+      auto next = rd ? render(*rd, s, i) : Ptr{};
+      ScopedLock guard(lock);
+      if (next && !cancel) {
+        loops[i] = next;
+        if (selected == i)
+          cursor = 0;
+        msg = "Loop " + String(i + 1) + " actualizado";
+      } else
+        msg = cancel ? "Cancelado" : "No se pudo leer el audio";
+      busy = false;
+    });
+  }
+  File dragCopy(File destination = {}) {
+    Ptr sample;
+    String label;
+    {
+      ScopedLock l(lock);
+      if (loops.empty())
+        return {};
+      sample = loops[selected];
+      label = "LM_" + String(selected + 1) + "_" + String(used.tempo, 2) +
+              "bpm_" + String(used.v[1]) + "bars_" +
+              Uuid().toString().substring(0, 8);
+    }
+    auto dir = File::getSpecialLocation(File::userMusicDirectory)
+                   .getChildFile("LOOPS MAKER")
+                   .getChildFile("Playlist");
+    if (destination != File())
+      dir = destination;
+    auto file = dir.getChildFile(label + ".wav");
+    if (dir.createDirectory().failed() || !writeLoop(file, sample)) {
+      ScopedLock l(lock);
+      msg = "Error al crear el WAV";
+      return {};
+    }
+    return file;
+  }
+
   std::vector<Ptr> loops;
   String msg = "Carga un audio para empezar";
   int selected = 0;
@@ -229,6 +291,12 @@ public:
     used = cfg;
     used.tempo = cfg.sync && host.load() > 0 ? host.load() : cfg.v[0];
     loops.clear();
+    stars.fill(false);
+    variation = 0;
+    if (scan) {
+      duration = 0;
+      overview.fill(0);
+    }
     playing = false;
     selected = 0;
     cursor = 0;
@@ -246,12 +314,39 @@ public:
         return;
       }
       double tempo = 0;
-      auto estimate = analyse(*reader, tempo, cancel);
+      String estimate;
+      bool need = false;
+      {
+        ScopedLock guard(lock);
+        estimate = info;
+        need = scan || duration == 0;
+      }
+      if (need) {
+        estimate = analyse(*reader, tempo, cancel);
+        std::array<float, 412> points{};
+        Buf chunk(2, 8192);
+        int64 total = reader->lengthInSamples;
+        for (int64 j = 0; j < total && !cancel; j += 8192) {
+          int count = int(jmin<int64>(8192, total - j));
+          if (!reader->read(&chunk, 0, count, j, true, true))
+            break;
+          for (int k = 0; k < count; k += 128) {
+            int bin = int((j + k) * 412 / total);
+            points[bin] =
+                jmax(points[bin], chunk.getMagnitude(k, jmin(128, count - k)));
+          }
+        }
+        ScopedLock guard(lock);
+        if (!cancel) {
+          duration = total / reader->sampleRate;
+          overview = points;
+        }
+      }
       {
         ScopedLock guard(lock);
         info = estimate;
-        if (scan) {
-          msg = "Listo para generar";
+        if (scan || cancel) {
+          msg = cancel ? "Cancelado" : "Listo para generar";
           busy = false;
           return;
         }
@@ -272,17 +367,17 @@ public:
       busy = false;
     });
   }
-  void save(File dir, bool all) {
+  void save(File dir, bool all, bool favourites = false) {
     ScopedLock l(lock);
     if (loops.empty() || busy.exchange(true))
       return;
     msg = "Exportando...";
-    pool.addJob([this, dir, all, n = selected]() {
+    pool.addJob([this, dir, all, favourites, n = selected, marks = stars]() {
       auto folder = dir.getNonexistentChildFile(
           "Loops Maker " + String(used.tempo, 2) + " BPM", "", true);
       bool ok = folder.createDirectory().wasOk();
       for (int i = 0; i < (int)loops.size() && ok; i++)
-        if (all || i == n)
+        if (favourites ? marks[i] : (all || i == n))
           ok = writeLoop(folder.getChildFile(
                              "LoopsMaker_" + String(i + 1).paddedLeft('0', 2) +
                              "_" + String(used.tempo, 2) + "bpm_" +
@@ -337,6 +432,8 @@ public:
     o.writeBool(cfg.sync);
     for (auto v : cfg.v)
       o.writeInt(v);
+    o.writeDouble(cfg.left);
+    o.writeDouble(cfg.right);
   }
   void setStateInformation(const void *data, int n) override {
     ScopedLock l(lock);
@@ -347,6 +444,15 @@ public:
         hi[] = {240, 8, 32, 12, 100, 100, 999, 4};
     for (int i = 0; i < 8; i++)
       cfg.v[i] = jlimit(lo[i], hi[i], in.readInt());
+    cfg.left = 0;
+    cfg.right = 1;
+    if (in.getNumBytesRemaining() >= 16) {
+      auto x = in.readDouble(), y = in.readDouble();
+      if (x >= 0 && y <= 1 && y - x >= .001) {
+        cfg.left = x;
+        cfg.right = y;
+      }
+    }
   }
 };
 struct Skin : LookAndFeel_V4 {
@@ -387,6 +493,16 @@ class Panel : public AudioProcessorEditor,
   std::weak_ptr<Buf> cached;
   float peaks[412]{};
   Slider knobs[8];
+  TextButton star{"Favorito"}, redo{"Rehacer uno"},
+      marked{"Exportar favoritos"}, reset{"Todo"};
+  int handle = 0;
+  bool dragging = false;
+  static String clockText(double sec) {
+    return String(int(sec) / 60) + ":" +
+           String(int(sec) % 60).paddedLeft('0', 2) + "." +
+           String(int(sec * 10) % 10);
+  }
+
   TextButton buttons[9];
   ToggleButton sync{"BPM del proyecto"};
   std::unique_ptr<FileChooser> chooser;
@@ -406,6 +522,8 @@ class Panel : public AudioProcessorEditor,
       ScopedLock l(p.lock);
       p.cfg.path = f.getFullPathName();
       p.info.clear();
+      p.cfg.left = 0;
+      p.cfg.right = 1;
     }
     p.generate(true);
   }
@@ -422,7 +540,7 @@ class Panel : public AudioProcessorEditor,
                            if (f == File())
                              return;
                            if (mode)
-                             p.save(f, mode == 2);
+                             p.save(f, mode == 2, mode == 3);
                            else
                              load(f);
                          });
@@ -474,13 +592,49 @@ class Panel : public AudioProcessorEditor,
     buttons[3].setButtonText(p.playing ? "Pausa" : "Escuchar");
     buttons[6].setVisible(p.busy && p.msg != "Exportando...");
     knobs[0].setEnabled(!sync.getToggleState());
+    bool ready = !p.loops.empty() && !p.busy;
+    int count = (int)std::count(p.stars.begin(), p.stars.end(), true);
+    star.setEnabled(ready);
+    redo.setEnabled(ready && !p.stars[p.selected]);
+    star.setButtonText(p.stars[p.selected] ? String::fromUTF8("★ Favorito")
+                                           : String::fromUTF8("☆ Favorito"));
+    star.setColour(TextButton::textColourOffId,
+                   p.stars[p.selected] ? skin.hot : skin.paper);
+    marked.setButtonText("Exportar favoritos (" + String(count) + ")");
+    marked.setEnabled(ready && count > 0);
+    reset.setEnabled(p.duration > 0 && !p.busy);
     repaint();
   }
 
 public:
   Panel(Plugin &proc) : AudioProcessorEditor(proc), p(proc) {
     setLookAndFeel(&skin);
-    setSize(914, 654);
+    setSize(914, 746);
+    for (auto *b : {&star, &redo, &marked, &reset}) {
+      addAndMakeVisible(b);
+      b->setColour(TextButton::buttonColourId, Colour(0xff363a40));
+      b->setColour(TextButton::textColourOffId, skin.paper);
+    }
+    star.setBounds(44, 353, 115, 33);
+    redo.setBounds(167, 353, 124, 33);
+    marked.setBounds(300, 353, 193, 33);
+    reset.setBounds(802, 148, 67, 31);
+    reset.onClick = [this] {
+      ScopedLock l(p.lock);
+      p.cfg.left = 0;
+      p.cfg.right = 1;
+    };
+    star.onClick = [this] {
+      ScopedLock l(p.lock);
+      if (!p.busy && !p.loops.empty())
+        p.stars[p.selected] = !p.stars[p.selected];
+    };
+    marked.onClick = [this] { browse(3); };
+    redo.onClick = [this] { p.reroll(); };
+    redo.setTooltip(
+        "Sustituye el loop actual. Conserva el tempo y los compases del lote.");
+    star.setTooltip("Protege este loop de Rehacer uno. Exporta antes de "
+                    "generar otro lote.");
     int lo[] = {40, 1, 1, -12, 0, 0, 0, 1},
         hi[] = {240, 8, 32, 12, 100, 100, 999, 4};
     StringArray hints{
@@ -511,7 +665,7 @@ public:
       k.setColour(Slider::textBoxBackgroundColourId, Colour(0xff15171b));
       if (i == 4 || i == 5)
         k.setTextValueSuffix(" %");
-      k.setBounds(188 + 442 * (i / 4), 354 + 40 * (i % 4), 239, 30);
+      k.setBounds(188 + 442 * (i / 4), 470 + 40 * (i % 4), 239, 30);
       k.onValueChange = [this, i] {
         ScopedLock l(p.lock);
         p.cfg.v[i] = (int)knobs[i].getValue();
@@ -541,7 +695,11 @@ public:
       auto &b = buttons[i];
       addAndMakeVisible(b);
       b.setButtonText(names[i]);
-      b.setBounds(xy[i][0], xy[i][1], xy[i][2], i == 1 ? 44 : 34);
+      b.setBounds(xy[i][0],
+                  xy[i][1] + (xy[i][1] >= 500 ? 116
+                              : i == 0        ? 0
+                                              : 72),
+                  xy[i][2], i == 1 ? 44 : 34);
       bool hot = i == 1 || i == 3;
       b.setColour(TextButton::buttonColourId,
                   hot ? skin.hot : Colour(0xff383c44));
@@ -549,7 +707,7 @@ public:
       b.onClick = [this, i] { action(i); };
     }
     addAndMakeVisible(presets);
-    presets.setBounds(44, 542, 210, 35);
+    presets.setBounds(44, 658, 210, 35);
     presets.addItemList({"Atlanta oscuro", String::fromUTF8("Melodía limpia"),
                          String::fromUTF8("Cortes rápidos"), "Textura inversa"},
                         1);
@@ -583,12 +741,41 @@ public:
     if (f.size())
       load(File(f[0]));
   }
-  void mouseDown(const MouseEvent &e) override { mouseDrag(e); }
-  void mouseDrag(const MouseEvent &e) override {
+  void mouseDown(const MouseEvent &e) override {
     ScopedLock l(p.lock);
-    if (!p.loops.empty() && e.y >= 143 && e.y <= 220)
+    handle = 0;
+    dragging = false;
+    if (e.y >= 140 && e.y < 187 && e.x >= 44 && e.x <= 620 && p.duration > 0 &&
+        !p.busy) {
+      double q = (e.x - 45) / 574.;
+      handle = q < (p.cfg.left + p.cfg.right) * .5 ? 1 : 2;
+    } else if (e.y >= 354 && e.y <= 386 && e.x >= 645 && !p.loops.empty())
+      handle = 3;
+    else if (e.y >= 216 && e.y <= 292)
+      handle = 4;
+    mouseDrag(e);
+  }
+  void mouseUp(const MouseEvent &) override { handle = 0; }
+  void mouseDrag(const MouseEvent &e) override {
+    if (handle == 3 && !dragging && e.getDistanceFromDragStart() > 4) {
+      dragging = true;
+      auto file = p.dragCopy();
+      if (file.existsAsFile())
+        DragAndDropContainer::performExternalDragDropOfFiles(
+            {file.getFullPathName()}, false, this);
+      return;
+    }
+    ScopedLock l(p.lock);
+    if (handle == 4 && !p.loops.empty())
       p.cursor = jlimit(0., .999999, (e.x - 45) / 824.) *
                  p.loops[p.selected]->getNumSamples();
+    if (p.busy || p.duration <= 0)
+      return;
+    double q = (e.x - 45) / 574., gap = jmin(1., jmax(.001, 1. / p.duration));
+    if (handle == 1)
+      p.cfg.left = jlimit(0., jmax(0., p.cfg.right - gap), q);
+    if (handle == 2)
+      p.cfg.right = jlimit(jmin(1., p.cfg.left + gap), 1., q);
   }
   void refresh() { timerCallback(); }
   void paint(Graphics &g) override {
@@ -613,7 +800,7 @@ public:
     double out = p.cfg.sync ? host : p.cfg.v[0];
     txt(out > 0 ? String(out, 2) + " BPM" : "Pulsa Play", 689, 25, 197, 24,
         orange, true);
-    card(25, 79, 864, 205);
+    card(25, 79, 864, 326);
     txt(p.cfg.path.isEmpty() ? String::fromUTF8("Arrastra una canción aquí")
                              : File(p.cfg.path).getFileName(),
         45, 86, 675, 18, paper, true);
@@ -622,34 +809,67 @@ public:
             : p.info,
         45, 109, 669, 15, mint);
     g.setColour(Colour(0xff14171b));
-    g.fillRoundedRectangle(44, 144, 825, 76, 6);
-    for (int i = 1; i < 16; i++) {
-      g.setColour(Colour(i % 4 ? 0xff21262b : 0xff34383e));
-      g.drawVerticalLine(44 + i * 825 / 16, 145, 219);
-    }
-    if (!p.loops.empty()) {
-      auto &a = *p.loops[p.selected];
-      int n = a.getNumSamples();
-      if (cached.lock() != p.loops[p.selected]) {
-        for (int i = 0; i < 412; i++)
-          peaks[i] = a.getMagnitude(i * n / 412, n / 412);
-        cached = p.loops[p.selected];
-      }
+    g.fillRoundedRectangle(44, 143, 578, 42, 5);
+    if (p.duration > 0) {
+      float l = 45 + 574 * p.cfg.left, r = 45 + 574 * p.cfg.right;
+      g.setColour(orange.withAlpha(.12f));
+      g.fillRect(l, 144.f, r - l, 40.f);
       for (int i = 0; i < 412; i++) {
-        float h = 38 * peaks[i];
-        g.setColour(i * n / 412 < p.cursor ? orange : mint);
-        g.drawVerticalLine(45 + 2 * i, 182 - h, 183 + h);
+        float x = 45 + 574 * i / 412.f, h = 18 * sqrtf(p.overview[i]);
+        g.setColour(x >= l && x <= r ? orange : muted.withAlpha(.4f));
+        g.drawVerticalLine(int(x), 164 - h, 165 + h);
       }
-      g.setColour(paper);
-      g.drawVerticalLine(45 + int(823 * p.cursor / n), 146, 218);
-      txt("Loop  " + String(p.selected + 1) + " / " +
-              String((int)p.loops.size()) + String::fromUTF8("     •     ") +
-              String(p.used.tempo, 2) + " BPM",
-          328, 234, 232, 15, paper, true);
+      g.setColour(orange);
+      for (float x : {l, r})
+        g.fillRoundedRectangle(x - 2, 143.f, 4, 42, 2);
+      txt(clockText(p.cfg.left * p.duration) + "  -  " +
+              clockText(p.cfg.right * p.duration),
+          636, 148, 166, 16, paper, true);
     } else
-      txt(p.busy ? String::fromUTF8("Procesando audio…")
-                 : String::fromUTF8("Aquí verás la onda del loop"),
-          348, 166, 320, 16, muted);
+      txt("Selecciona el tramo de origen con los dos extremos", 60, 149, 535,
+          14, muted);
+    g.setColour(muted);
+    txt("LOOP", 45, 186, 100, 13, mint, true);
+    txt("Pulsa sobre la onda para escuchar desde ese punto", 120, 186, 604, 14,
+        muted);
+    {
+      Graphics::ScopedSaveState saveState(g);
+      g.setOrigin(0, 72);
+      g.setColour(Colour(0xff14171b));
+      g.fillRoundedRectangle(44, 144, 825, 76, 6);
+      for (int i = 1; i < 16; i++) {
+        g.setColour(Colour(i % 4 ? 0xff21262b : 0xff34383e));
+        g.drawVerticalLine(44 + i * 825 / 16, 145, 219);
+      }
+      if (!p.loops.empty()) {
+        auto &a = *p.loops[p.selected];
+        int n = a.getNumSamples();
+        if (cached.lock() != p.loops[p.selected]) {
+          for (int i = 0; i < 412; i++)
+            peaks[i] = a.getMagnitude(i * n / 412, n / 412);
+          cached = p.loops[p.selected];
+        }
+        for (int i = 0; i < 412; i++) {
+          float h = 38 * peaks[i];
+          g.setColour(i * n / 412 < p.cursor ? orange : mint);
+          g.drawVerticalLine(45 + 2 * i, 182 - h, 183 + h);
+        }
+        g.setColour(paper);
+        g.drawVerticalLine(45 + int(823 * p.cursor / n), 146, 218);
+        txt("Loop  " + String(p.selected + 1) + " / " +
+                String((int)p.loops.size()) + String::fromUTF8("     •     ") +
+                String(p.used.tempo, 2) + " BPM",
+            328, 234, 232, 15, paper, true);
+      } else
+        txt(p.busy ? String::fromUTF8("Procesando audio…")
+                   : String::fromUTF8("Aquí verás la onda del loop"),
+            348, 166, 320, 16, muted);
+    }
+    g.setColour(p.loops.empty() ? Colour(0xff31343b) : mint);
+    g.fillRoundedRectangle(644, 353, 225, 33, 7);
+    txt("Arrastrar WAV al Playlist", 673, 354, 192, 15,
+        p.loops.empty() ? muted : skin.ink, true);
+    g.setOrigin(0, 116);
     card(25, 300, 422, 222);
     card(467, 300, 422, 222);
     txt("01    Estructura", 45, 312, 300, 19, orange, true);
@@ -660,11 +880,11 @@ public:
           knobs[i].isEnabled() ? paper : muted);
     txt(p.msg, 268, 545, 277, 15, muted);
     g.setColour(Colour(0xff32353a));
-    g.drawHorizontalLine(601, 25, 889);
+    g.drawHorizontalLine(592, 25, 889);
     txt(String::fromUTF8("Pasa el ratón sobre cada ajuste para ver su función. "
                          "   •    Doble clic para restablecer."),
-        27, 612, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v1.1"), 714, 612, 181, 14,
+        27, 600, 651, 14, muted);
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v1.2"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -699,11 +919,27 @@ int runLoopsTest() {
   p.cfg.path = file.getFullPathName();
   p.host = 137.5;
   p.cfg.v[2] = 20;
+  p.cfg.left = .08;
+  p.cfg.right = .64;
   p.generate();
   while (p.busy)
     Thread::sleep(20);
   if (p.loops.size() != 20)
     return 2;
+  p.stars[0] = true;
+  p.stars[4] = true;
+  auto original = p.loops[0];
+  auto other = p.loops[1];
+  p.reroll();
+  if (p.busy)
+    return 5;
+  p.selected = 1;
+  p.reroll();
+  while (p.busy)
+    Thread::sleep(20);
+  if (other == p.loops[1] || original != p.loops[0])
+    return 6;
+  p.selected = 0;
   p.prepareToPlay(48000, 512);
   p.playing = true;
   Buf buffer(2, 512);
@@ -713,6 +949,12 @@ int runLoopsTest() {
     return 3;
   p.cursor = p.loops[0]->getNumSamples() * .32;
   snap("loops.png");
+  if (!p.dragCopy(file.getParentDirectory().getChildFile("drag-test"))
+           .existsAsFile())
+    return 7;
+  p.save(file.getParentDirectory(), false, true);
+  while (p.busy)
+    Thread::sleep(20);
   p.save(file.getParentDirectory(), true);
   while (p.busy)
     Thread::sleep(20);

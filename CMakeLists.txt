@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LoopsMaker VERSION 1.1.0 LANGUAGES C CXX)
+project(LoopsMaker VERSION 1.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(JUCE_DIR "$ENV{USERPROFILE}/Documents/juce-9.0.4/JUCE" CACHE PATH "JUCE")
 add_subdirectory("${JUCE_DIR}" juce)
@@ -13,3 +13,4 @@ target_compile_options(LoopsMaker PRIVATE /MP4 /utf-8)
 endif()
 add_executable(Check EXCLUDE_FROM_ALL test.cpp)
 target_link_libraries(Check PRIVATE LoopsMaker)
+
