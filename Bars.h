@@ -1,8 +1,8 @@
-// Eight base-9 digits. A..H select a bar, 8 continues the previous
+// Up to sixteen base-9 digits. A..H select a bar, 8 continues the previous
 // bar using pitch-preserving stretch. The output count belongs to the take.
 struct BarSequence {
   static constexpr int tag = 1 << 27, longForm = 1 << 26, hold = 8;
-  std::array<int, 8> bar{0, 1, 2, 3, 4, 5, 6, 7};
+  std::array<int, 16> bar{0, 1, 2, 3, 4, 5, 6, 7};
   int count = 6;
   int encode() const {
     int x = 0;
@@ -10,7 +10,39 @@ struct BarSequence {
       x = x * 9 + (i < count ? bar[i] : 0);
     return tag + (count == 8 ? longForm : 0) + x;
   }
-  static BarSequence decode(int code) {
+  static constexpr int64 wide = int64(1) << 60;
+  int64 pack() const {
+    int64 x = 0;
+    for (int k = 0; k < count; k++)
+      x = x * 9 + bar[k];
+    return wide | (int64(count) << 52) | x;
+  }
+  static BarSequence recipe(int n, int dest, bool stretch = true) {
+    BarSequence q;
+    q.count = dest;
+    for (int i = 0; i < dest; i++) {
+      int a = i * n / dest;
+      q.bar[i] = stretch && i && a == (i - 1) * n / dest ? hold : a;
+    }
+    return q;
+  }
+  static BarSequence decode(int64 code) {
+    if (code >= wide) {
+      BarSequence q;
+      q.count = int((code >> 52) & 255);
+      if (q.count < 1 || q.count > 16) {
+        q.count = 0;
+        return q;
+      }
+      int64 x = code & ((int64(1) << 52) - 1);
+      for (int i = q.count - 1; i >= 0; i--) {
+        q.bar[i] = int(x % 9);
+        x /= 9;
+      }
+      if (q.pack() != code)
+        q.count = 0;
+      return q;
+    }
     BarSequence q;
     q.count = (code & longForm) ? 8 : 6;
     int x = code & (longForm - 1);
@@ -21,7 +53,8 @@ struct BarSequence {
     return q;
   }
   bool valid(int source) const {
-    if (bar[0] == hold || !(source == 6 || source == 8) || count < source)
+    if (bar[0] == hold || source < 1 || source > 8 || count > 16 ||
+        count < source)
       return false;
     for (int k = 0; k < count; k++)
       if (bar[k] != hold && (bar[k] < 0 || bar[k] >= source))

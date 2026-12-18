@@ -1,4 +1,4 @@
-LOOPS MAKER 3.5 | papielguapo
+LOOPS MAKER 3.6 | papielguapo
 
 ¿Solo quieres usar el sample?
 Pide el WAV exportado. Arrástralo a tu DAW. No necesitas instalar LOOPS MAKER.
@@ -25,13 +25,12 @@ melodies.py. Abre PowerShell en la carpeta extraída y ejecuta .\Instalar-IA.ps1
 El instalador descarga el modelo y las dependencias con Internet.
 La separación se ejecuta en CPU en tu equipo.
 
-Con Compases en 3, elige Estirar y A para alargar el primer compás.
-Repetir y A lo dispara dos veces. Más órdenes muestra las demás opciones.
-
-Abre Patrones y pulsa una letra por posición. Prueba A B A C.
-Original recupera la toma de partida. Arrastra el WAV para conservar tu versión.
-
-Con 8 compases, elige A–H en cada casilla. El dado renueva las cuatro propuestas.
+Crear → Composición define todo el lote. Banco → Patrones cambia solo una toma.
+Selecciona de 1 a 8 compases de origen y hasta 16 de salida.
+Prueba 3 → 4. Estirar da A — B C. Repetir da A A B C.
+Pulsa una letra para cambiarla o arrastra el borde derecho para alargarla.
+Clic derecho fija el bloque. El dado ofrece hasta cuatro alternativas.
+Deshacer recupera el último cambio. Original restablece el orden y quita candados.
 
 El engranaje permite elegir español o inglés. La preferencia se guarda por usuario.
 El metrónomo marca los cuatro tiempos durante la escucha del loop y acentúa el primero. Se oye en la salida del plugin. Desactívalo antes de grabar esa salida en el DAW. Los WAV que exportas o arrastras desde el plugin siempre salen sin clic.
@@ -46,7 +45,7 @@ Exportar WAV por nota guarda las teclas activas en una carpeta nueva. Cada archi
 
 
 Para pasar de seis a ocho, genera seis compases y entra en Patrones desde Banco.
-Pulsa 8 compases. A seguido de Estirar suena durante dos compases. A seguido
+Pulsa 8 en Salida. A seguido de Estirar suena durante dos compases. A seguido
 de A suena dos veces. Original devuelve los seis compases de partida.
 
 Al guardar el proyecto, los dos VST3 incluyen el audio de las tomas y sus cortes.

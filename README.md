@@ -1,8 +1,8 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.5.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.6.0**
 
-Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases sin añadir batería ni 808.
+Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases de origen y hasta 16 de salida sin añadir batería ni 808.
 
 [Descargar para Windows x64](https://github.com/papielguapo/LOOPS-MAKER/releases/latest/download/LOOPS-MAKER-Windows-x64.zip) · [Instalación](#instalación-en-fl-studio) · [Pruebas](AUDITORIA.md)
 
@@ -53,17 +53,19 @@ Pulsa la tonalidad junto a Arrastrar WAV para editar solo esa toma. Semitonos pe
 
 ![English interface](docs/english.png)
 
-### Casillas y sugerencias
+### Composición
 
-![Ocho compases, cuatro sugerencias y un dado](docs/patrones.png)
+En **Crear** eliges una estructura para todo el próximo lote. En **Banco → Patrones** cambias solo la toma que escuchas. En ambos paneles, cada casilla representa un compás de salida. Pulsa **Transformación** para volver a los ajustes de sonido.
 
-Pulsa **Patrones** sobre la onda. Cada columna indica una posición en el loop. Elige una letra en cada columna para reproducir los bloques en ese orden. En cuatro compases cada letra dura un compás. En ocho se habilitan ocho casillas independientes de A a H, una por compás. Las etiquetas sobre la onda muestran la posición y la letra de origen. El número iluminado sigue la reproducción. En otras longitudes cada posición ocupa una cuarta parte del loop.
+![Composición en Crear](docs/ritmo.png)
 
-- **A B C D** conserva el orden. **A B A C** vuelve al inicio antes de cerrar. **A A B D** repite el motivo y mantiene el final.
-- Con cuatro letras hay 256 secuencias posibles. Con el modo 3 → 4 activo en el lote se ofrecen tres letras de origen y cuatro posiciones. Puedes repetirlas libremente en 81 secuencias y probar las sugerencias de estiramiento. El menú 3 → 4 de Crear conserva los 54 patrones que utilizan las tres partes.
-- Las cuatro sugerencias iniciales valoran las notas compartidas, los cambios de energía y el enlace entre el final y el inicio. La puntuación orienta la escucha. Prueba otras casillas si la canción tiene cambios de tempo o armonía compleja.
-- El dado **Otras cuatro** renueva las propuestas y mantiene la reproducción actual. Pulsa una propuesta para aplicarla. En ocho compases las sugerencias iniciales conservan parejas de compases. El dado explora letras independientes. Prueba **A B C D A B G H** para volver al inicio y conservar el final.
-- **Original** recupera el audio de partida de la toma mientras esté en el lote. Al cambiar de patrón se usa la fuente de partida. Para conservar una edición, arrastra el WAV o guárdala en Banco → Mis guardados. Las copias anteriores del banco permanecen intactas. Al reabrir una toma guardada vuelves a trabajar con el WAV resultante.
+1. Elige de 1 a 8 compases de origen. Se llaman A, B, C… hasta H.
+2. Pulsa **Estirar** para prolongar el sonido conservando el tono o **Repetir** para volver a disparar el fragmento. Si no elegiste una duración mayor, el plugin pasa a la siguiente. **Salida** permite escoger la duración directamente.
+3. Pulsa una letra para sustituirla o elige **Estirar anterior**. Arrastra entre casillas para intercambiarlas. Arrastra desde el borde derecho para ocupar más compases, reemplazando las casillas que cubras.
+4. Usa el clic derecho para fijar un bloque. Abre **Variaciones** en Crear o pulsa el dado en Patrones. Se ofrecen hasta cuatro alternativas distintas, según lo que dejen libre los candados. El dado cambia las propuestas. Pulsa una para escucharla en Patrones.
+5. **Deshacer** alterna entre los dos últimos estados. **Original** devuelve la toma a su estructura de origen y quita los candados. Arrastra la onda grande al DAW para guardar el resultado como WAV.
+
+La edición libre está siempre disponible en las casillas. Los cambios de Crear se oyen al generar. En Patrones se reproducen al terminar el procesamiento. Si aplicas efectos, exporta la versión que te guste antes de cambiar de patrón. El arreglo se reconstruye desde la base.
 
 ## Elegir una frase
 
@@ -73,32 +75,21 @@ Durante la escucha, cambia de toma con las flechas para comparar desde el mismo 
 
 Marca una toma con ★ y pulsa **Más como este** para buscar una nueva frase con notas y dinámica parecidas dentro de la fuente del lote. La añade al final si hay espacio y encuentra otro inicio. Funciona con lotes analizados de menos de 32 tomas. Una región muy breve puede no ofrecer otra frase.
 
-## Jugar con seis u ocho compases
+## Tres ejemplos
 
-![Seis compases editables](docs/seis.png)
+| Origen y salida | Estirar | Repetir |
+| --- | --- | --- |
+| 3 → 4 | A — B C | A A B C |
+| 6 → 8 | A — B C D — E F | A A B C D D E F |
+| 8 → 16 | A — B — C — D — E — F — G — H — | A A B B C C D D E E F F G G H H |
 
-En **Crear**, elige 6. Una vez en **Banco**, pulsa **Patrones** sobre la onda. Las letras A–F corresponden a los seis compases de esa toma. Cambia las letras a tu gusto. Al pulsar **8 compases**, el editor propone alargar A y D. La duración cambia solo en esa toma. Cada casilla ocupa un compás.
+La raya prolonga el bloque anterior. Con tres compases de origen también puedes abrir **Variaciones → 54 órdenes**. Prueba **A B A C** para recuperar el motivo inicial antes del cierre.
 
-![Dos compases estirados para obtener ocho de salida](docs/ocho.png)
+![Seis a ocho](docs/ocho.png)
 
-- **A · Estirar** mantiene A durante dos compases sin volver a atacarlo. La raya de las sugerencias significa Estirar. Puedes encadenarlo para alargar más.
-- **A · A** reproduce el primer compás dos veces. Puedes combinar las dos técnicas. Prueba **A · Estirar · B · C · D · D · E · F**.
-- **Otras cuatro** renueva las propuestas. Elige una para escucharla. **Original** devuelve la toma a su orden y duración iniciales. **6 compases** acorta el arreglo actual, quitando antes las prolongaciones o las repeticiones contiguas.
-- Si generaste ocho compases desde el principio, elige entre A–H o Estirar a partir de la segunda casilla. Los botones 6 y 8 aparecen en las tomas de seis compases.
+![Ocho a dieciséis con el primer bloque fijado](docs/dieciseis.png)
 
-## Pasar de tres compases a cuatro
-
-![Selector 3 a 4 en Crear](docs/ritmo.png)
-
-1. En Crear, marca tres compases con los extremos verdes y ajusta **Compases** a **3**. El panel derecho ofrece **Mantener 3**, **Estirar** y **Repetir**. Elige A, B o C. La anchura de las casillas representa cuánto dura cada parte. **Más órdenes** abre las 54 variantes.
-2. Los compases de origen se llaman A, B y C. Elige cuál quieres alargar o repetir y en qué orden. Pulsa **Crear y escuchar**. Para empezar prueba con una sola toma.
-3. **A×2 B C** ocupa dos compases con A estirado y uno con cada parte restante. **A A B C** vuelve a disparar el primer compás. **A B A C** intercala la repetición. El tempo de salida determina la duración de los cuatro compases en 4/4. Para conservar el tono elige Tonalidad en Libre y cero semitonos.
-
-![Repetir el bloque A](docs/repetir.png)
-
-Hay 18 patrones de estiramiento y 36 de repetición. Cada uno incluye las tres partes. El menú también permite **Mantener 3 compases**. Los proyectos anteriores conservan la duración que tenían. El patrón se guarda en el proyecto y en los presets personales. Rehacer uno conserva la estructura del lote.
-
-Para la toma 01, una selección manual de entre 1 y 18 segundos se interpreta como los tres compases completos, repartidos en tercios iguales. Marca con cuidado los límites para que cada corte caiga a tiempo. En regiones más largas el motor usa el BPM estimado del original para buscar tres compases. Una estimación equivocada o un tempo variable pueden desplazar las divisiones.
+Los estiramientos extremos pueden introducir artefactos. Prueba Repetir si se difuminan los ataques. El audio de Mis guardados es un WAV ya procesado. Si reabres un WAV de 16 compases podrás escucharlo y exportarlo. Para conservar la edición por letras guarda el proyecto con el lote activo.
 
 ## Banco
 
@@ -154,7 +145,7 @@ Auto e Iguales reinician las ediciones. Cada loop mantiene sus marcas mientras e
 
 ## Guardar el proyecto
 
-Los dos VST3 incluyen las tomas del lote en el estado que recibe el DAW, con las estrellas, los descartes, la selección, el tempo y las marcas MIDI. Un lote de 20 tomas de ocho compases a 137,5 BPM ocupa unos 98,5 MB antes de que el DAW lo empaquete. Los arreglos de seis y ocho compases pueden añadir el audio de partida. Guarda una copia de los WAV importantes si tu DAW limita el tamaño del estado. Los proyectos anteriores siguen teniendo solo los datos que guardó su versión.
+Los dos VST3 incluyen las tomas del lote en el estado que recibe el DAW, con las estrellas, los descartes, la selección, el tempo y las marcas MIDI. Un lote de 20 tomas de ocho compases a 137,5 BPM ocupa unos 98,5 MB antes de que el DAW lo empaquete. Los arreglos con casillas pueden añadir el audio de partida. Guarda una copia de los WAV importantes si tu DAW limita el tamaño del estado. Los proyectos anteriores siguen teniendo solo los datos que guardó su versión.
 
 El proyecto conserva el resultado sonoro. No guarda la canción completa, el análisis de la fuente ni todo el historial de ediciones. Conserva el original para generar otras tomas. Al abrir audio se sustituye el lote. Para compartir un proyecto recoge también los WAV que hayas arrastrado al Playlist.
 

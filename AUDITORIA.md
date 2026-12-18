@@ -1,7 +1,9 @@
-# Pruebas de LOOPS MAKER 3.5.0
+# Pruebas de LOOPS MAKER 3.6.0
 
 Pruebas locales en Windows x64, compilación Release, con los procesadores y editores de instrumento y efecto en ejecutables independientes.
 
+- Composición de 1 a 8 compases de origen. Prueba de codificación y lectura en ambas modalidades para cada salida disponible. Render de 8 a 16 a 137,50 BPM, estado con candados, recuperación de la base y comparación del hash tras reconstruir el arreglo.
+- Prueba de variaciones con el primer bloque fijado y con todas las posiciones bloqueadas.
 - Comprobación de las 256 secuencias, cambio sincronizado de toma, reordenación de bloques y restauración del audio base. Comprobación de una sugerencia de 3 → 4 y de la protección de la favorita al buscar otra frase.
 - Prueba de 54 patrones con tres frecuencias de referencia, comprobación del orden y de la altura por compás. Conversión de tres a cuatro compases en ambos modos con un lote de prueba a 137,50 BPM.
 - Reproducción a 48 kHz con bloques de 512 muestras mientras otro hilo retiene el bloqueo de la interfaz durante 32 bloques seguidos. Comparación de las 16 384 muestras del canal izquierdo con la interpolación de referencia y verificación del cursor al recuperar el acceso. Comprobación de continuidad al saltar y pausar.

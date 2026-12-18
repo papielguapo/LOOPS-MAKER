@@ -285,7 +285,9 @@ float auditionGain(const Buf &b) {
 
 struct Phrasing {
   Motif motif;
-  Ptr three;
+  Ptr three, raw;
+  int64 layout = 0;
+  int locks = 0;
   int pitch = 0, originalId = 0;
   std::array<int, 4> picks{};
 };

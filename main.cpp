@@ -45,6 +45,8 @@ FourBars patternFor(int id) {
 }
 struct Settings {
   int pattern = 1;
+  int64 layout = 0;
+  int locks = 0;
   double sourceTempo = 0;
   int target = 0;
   bool melodic = false, picked = false, alternative = false;
@@ -201,7 +203,7 @@ Ptr render(AudioFormatReader &rd, Settings s, int index, String *note = nullptr,
            const std::vector<Motif> *previous = nullptr,
            const Motif *reference = nullptr) {
   auto v = s.v;
-  bool four = v[1] == 3 && s.pattern > 0;
+  bool four = !s.layout && v[1] == 3 && s.pattern > 0;
   double inputTempo = four && s.sourceTempo >= 40 && s.sourceTempo <= 240
                           ? s.sourceTempo
                           : s.tempo;
@@ -401,6 +403,18 @@ Ptr render(AudioFormatReader &rd, Settings s, int index, String *note = nullptr,
       jmin(6.f, .86f / jmax(.00001f, result->getMagnitude(0, len))));
   if (plan && !four)
     plan->picks = recommend(*result, false, 27);
+  if (s.layout) {
+    auto q = BarSequence::decode(s.layout);
+    if (q.valid(v[1])) {
+      if (plan) {
+        plan->raw = result;
+        plan->layout = s.layout;
+        plan->locks = s.locks;
+      }
+      result = assembleBars(*result, v[1], q,
+                            int(round(44100. * 240 * q.count / s.tempo)));
+    }
+  }
   return result;
 }
 bool writeLoop(File file, Ptr b) {
@@ -931,7 +945,8 @@ public:
     int quality = 0;
     Phrasing phrasing;
     Ptr original;
-    int form = -1;
+    int64 form = -1, previousForm = -100;
+    int locks = 0;
     float gain = .75f;
     String baseNote;
   };
@@ -940,11 +955,17 @@ public:
   void installPlan(int i, const Phrasing &plan, float gain) {
     auto &m = mixState[i];
     m.phrasing = plan;
+    if (plan.raw) {
+      m.original = plan.raw;
+      m.form = plan.layout;
+      m.locks = plan.locks;
+      m.phrasing.raw.reset();
+    }
     m.gain = gain;
     m.baseNote = keys[i];
   }
   int takeBars(int i) const {
-    int code = mixState[i].form;
+    auto code = mixState[i].form;
     return code >= BarSequence::tag ? BarSequence::decode(code).count
                                     : used.v[1];
   }
@@ -954,12 +975,20 @@ public:
       return BarSequence::decode(m.form);
     BarSequence q;
     q.count = used.v[1];
+    if (q.count == 4 && m.form >= 0) {
+      auto a = orderOf(int(m.form));
+      for (int j = 0; j < 4; j++)
+        q.bar[j] = a[j];
+    }
+    if (q.count > 8)
+      for (int j = 0; j < q.count; j++)
+        q.bar[j] = j % 8;
     if (q.count == 8 && m.form >= 0)
       for (int j = 0; j < 8; j++)
         q.bar[j] = barAt(m.form >= eightFlag ? m.form : expandPairs(m.form), j);
     return q;
   }
-  void tryForm(int code) {
+  void tryForm(int64 code) {
     ScopedLock l(lock);
     if (busy || loops.empty() || dropped[selected])
       return;
@@ -971,7 +1000,7 @@ public:
     }
     auto input = m.original;
     auto plan = m.phrasing;
-    if (code >= 0 && plan.three)
+    if (code >= 0 && code < BarSequence::tag && plan.three)
       for (auto k : orderOf(code))
         if (k > 2)
           return;
@@ -1031,6 +1060,9 @@ public:
           if (selected == i)
             cursor *= double(newSize) / oldSize;
         }
+        m.dry.reset();
+        m.wet.reset();
+        m.previousForm = m.form;
         m.form = code;
         m.gain = gain;
         loops[i] = b;
@@ -1235,8 +1267,11 @@ public:
         dryKeys[i] = keys[i];
       wetKeys[i] = key;
       auto &mix = mixState[i];
-      mix.original.reset();
-      mix.form = -1;
+      if (mix.form < BarSequence::tag) {
+        mix.original.reset();
+        mix.form = -1;
+        mix.previousForm = -100;
+      }
       mix.dry = dry;
       mix.wet = b;
       mix.rack = amounts;
@@ -1253,8 +1288,11 @@ public:
     auto &m = mixState[selected];
     if (busy || loops.empty() || !m.wet)
       return;
-    m.original.reset();
-    m.form = -1;
+    if (m.form < BarSequence::tag) {
+      m.original.reset();
+      m.form = -1;
+      m.previousForm = -100;
+    }
     m.bypass = !m.bypass;
     loops[selected] = m.bypass ? m.dry : m.wet;
     keys[selected] = m.bypass ? dryKeys[selected] : wetKeys[selected];
@@ -1339,8 +1377,8 @@ public:
       fm.registerBasicFormats();
       std::unique_ptr<AudioFormatReader> rd(fm.createReaderFor(file));
       if (!rd || magic != 300 || rd->lengthInSamples < 1024 ||
-          rd->lengthInSamples > 2822400 || rd->sampleRate != 44100 ||
-          !(tempo >= 30 && tempo <= 400) || bars < 1 || bars > 8 || src < 0 ||
+          rd->lengthInSamples > 5644800 || rd->sampleRate != 44100 ||
+          !(tempo >= 30 && tempo <= 400) || bars < 1 || bars > 16 || src < 0 ||
           src > 3) {
         ScopedLock guard(lock);
         msg = "Favorito incompleto";
@@ -1367,6 +1405,7 @@ public:
       loops = {b};
       used = cfg;
       used.pattern = 0;
+      used.layout = used.locks = 0;
       used.tempo = tempo;
       used.v[1] = bars;
       used.v[2] = 1;
@@ -1391,7 +1430,7 @@ public:
 
   void similar() {
     ScopedLock l(lock);
-    if (busy || loops.empty() || !stars[selected])
+    if (busy || loops.empty() || used.v[1] > 8 || !stars[selected])
       return;
     if (loops.size() >= 32 || !phrases ||
         mixState[selected].phrasing.motif.start < 0) {
@@ -1452,7 +1491,8 @@ public:
   }
   void reroll() {
     ScopedLock l(lock);
-    if (loops.empty() || stars[selected] || busy.exchange(true))
+    if (loops.empty() || used.v[1] > 8 || stars[selected] ||
+        busy.exchange(true))
       return;
     auto s = used;
     if (s.pattern && s.v[1] == 4)
@@ -1655,7 +1695,7 @@ public:
       return;
     Settings next = cfg;
     next.target = projectKey;
-    if (next.v[1] != 3)
+    if (next.layout || next.v[1] != 3)
       next.pattern = 0;
     if (!scan && !applySource(next))
       return;
@@ -2159,7 +2199,7 @@ public:
       rt.focus = focus;
       rt.map = chops[selected];
       rt.click = clickOn;
-      rt.bars = jlimit(1, 8, takeBars(selected));
+      rt.bars = jlimit(1, 16, takeBars(selected));
       rt.gain = mixState[selected].gain;
       rt.whole = whole;
       rt.left = cfg.left;
@@ -2215,7 +2255,8 @@ public:
     String key;
     int source = 0, quality = 0;
     bool star = false, removed = false;
-    int form = -1, shift = 0, mode = 0;
+    int64 form = -1;
+    int locks = 0, shift = 0, mode = 0;
     Ptr original, plain;
     String base;
   };
@@ -2241,7 +2282,8 @@ public:
                          mixState[i].quality, stars[i], dropped[i]});
         auto &t = saved.back();
         auto &m = mixState[i];
-        if ((used.v[1] == 6 || used.v[1] == 8) && m.form >= 0 && m.original) {
+        t.locks = m.locks;
+        if (m.form >= 0 && m.original) {
           t.form = m.form;
           t.original = m.original;
           t.base = m.baseNote;
@@ -2264,12 +2306,14 @@ public:
       o.writeDouble(cfg.left);
       o.writeDouble(cfg.right);
       o.writeInt(cfg.stretch);
-      o.writeInt(-350);
+      o.writeInt(-360);
       o.writeInt(projectKey);
       o.writeDouble(manualTempo);
       o.writeInt(sourceID());
       o.writeInt(sources[selected]);
       o.writeInt(cfg.pattern);
+      o.writeInt64(cfg.layout);
+      o.writeInt(cfg.locks);
       o.writeInt(int(saved.size()));
       o.writeInt(selected);
       o.writeInt(focus);
@@ -2286,7 +2330,8 @@ public:
       out.writeBool(t.star);
       out.writeBool(t.removed);
       t.cuts.write(out);
-      out.writeInt(t.form);
+      out.writeInt64(t.form);
+      out.writeInt(t.locks);
       if (t.form >= 0) {
         out.writeString(t.base);
         out.writeInt(t.mode);
@@ -2307,7 +2352,7 @@ public:
     }
     out.writeInt(0x4c4d3335);
   }
-  bool readBatch(MemoryInputStream &in) {
+  bool readBatch(MemoryInputStream &in, bool modern) {
     if (in.getNumBytesRemaining() < 28)
       return false;
     int count = in.readInt(), index = in.readInt(), slice = in.readInt();
@@ -2315,13 +2360,13 @@ public:
     int bars = in.readInt();
     if (count < 0 || count > 32 ||
         (count && (index < 0 || index >= count ||
-                   !(tempo >= 30 && tempo <= 400) || bars < 1 || bars > 8)))
+                   !(tempo >= 30 && tempo <= 400) || bars < 1 || bars > 16)))
       return false;
     std::vector<StoredTake> saved;
     for (int i = 0; i < count; i++) {
       StoredTake t;
       int n = in.readInt();
-      if (n < 512 || n > 2822400 || in.getNumBytesRemaining() < 8LL * n + 180)
+      if (n < 512 || n > 5644800 || in.getNumBytesRemaining() < 8LL * n + 180)
         return false;
       t.key = in.readString();
       t.source = in.readInt();
@@ -2331,9 +2376,11 @@ public:
       if (t.source < 0 || t.source > 3 || (i == index && t.removed))
         return false;
       t.cuts.read(in, n);
-      t.form = in.readInt();
+      t.form = modern ? in.readInt64() : in.readInt();
+      if (modern)
+        t.locks = in.readInt();
       if (t.form >= 0) {
-        if (bars != 6 && bars != 8)
+        if (!modern && bars != 6 && bars != 8)
           return false;
         if (t.form >= BarSequence::tag &&
             !BarSequence::decode(t.form).valid(bars))
@@ -2347,7 +2394,7 @@ public:
           int length = in.readInt();
           if (!length)
             continue;
-          if (length < 512 || length > 2822400 ||
+          if (length < 512 || length > 5644800 ||
               in.getNumBytesRemaining() < 8LL * length + 8)
             return false;
           auto expected = uint64(in.readInt64());
@@ -2382,6 +2429,7 @@ public:
       m = {};
     used = cfg;
     used.pattern = 0;
+    used.layout = used.locks = 0;
     used.tempo = tempo;
     used.v[1] = bars;
     used.v[2] = count;
@@ -2398,6 +2446,7 @@ public:
       m.gain = auditionGain(*t.audio);
       m.quality = t.quality;
       m.form = t.form;
+      m.locks = t.locks;
       m.original = t.original;
       m.baseNote = t.base;
       if (t.plain)
@@ -2441,12 +2490,14 @@ public:
     vocal = false;
     projectKey = 0;
     cfg.pattern = 0;
+    bool modern = false;
+    cfg.layout = cfg.locks = 0;
     detectedBpm = 0;
     if (in.getNumBytesRemaining() >= 24) {
       auto pos = in.getPosition();
       auto marker = in.readInt();
       if (marker == -210 || marker == -310 || marker == -330 ||
-          marker == -350) {
+          marker == -350 || marker == -360) {
         projectKey = jlimit(0, 24, in.readInt());
         if (marker == -210)
           projectKey = 0;
@@ -2457,13 +2508,20 @@ public:
         ai = src > 0;
         vocal = jlimit(0, 2, src - 1);
         sources[0] = jlimit(0, 3, in.readInt());
-        batch = marker == -350;
+        modern = marker == -360;
+        batch = marker == -350 || modern;
         if (marker == -330 || batch)
           cfg.pattern = jlimit(0, 54, in.readInt());
+        if (modern) {
+          cfg.layout = in.readInt64();
+          cfg.locks = in.readInt();
+          if (cfg.layout && !BarSequence::decode(cfg.layout).valid(cfg.v[1]))
+            cfg.layout = cfg.locks = 0;
+        }
       } else
         in.setPosition(pos);
     }
-    if (batch && !readBatch(in)) {
+    if (batch && !readBatch(in, modern)) {
       cfg = old;
       projectKey = keyBefore;
       sources[0] = sourceBefore;
@@ -2488,7 +2546,7 @@ public:
       double tempo = in.readDouble();
       int bars = in.readInt();
       String key = in.readString();
-      if (samples > 100 && samples <= 2822400 &&
+      if (samples > 100 && samples <= 5644800 &&
           in.getNumBytesRemaining() >= 8LL * samples && tempo >= 30 &&
           tempo <= 400 && bars >= 1 && bars <= 8) {
         auto dataBuf = std::make_shared<Buf>(2, samples);
@@ -2510,6 +2568,7 @@ public:
         playing = false;
         used = cfg;
         used.pattern = 0;
+        used.layout = used.locks = 0;
         used.tempo = tempo;
         used.v[1] = bars;
         used.v[2] = 1;
@@ -2654,6 +2713,8 @@ struct Skin : LookAndFeel_V4 {
     g.fillRoundedRectangle(pos - 1, mid - 4, 2, 6, 1);
   }
 };
+#include "Composition.h"
+
 class Panel : public Component, public FileDragAndDropTarget, private Timer {
   Plugin &p;
   bool studio = false;
@@ -2709,6 +2770,8 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     for (int i = 0; i < 8; i++)
       xml.setAttribute("v" + String(i), p.cfg.v[i]);
     xml.setAttribute("pattern", p.cfg.pattern);
+    xml.setAttribute("layout", String(p.cfg.layout));
+    xml.setAttribute("locks", p.cfg.locks);
     xml.setAttribute("stretch", p.cfg.stretch);
     xml.setAttribute("sync", p.cfg.sync);
     xml.setAttribute("manualTempo", p.manualTempo);
@@ -2737,6 +2800,11 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     {
       ScopedLock l(p.lock);
       p.cfg.pattern = jlimit(0, 54, xml->getIntAttribute("pattern", 0));
+      p.cfg.layout = xml->getStringAttribute("layout").getLargeIntValue();
+      p.cfg.locks = xml->getIntAttribute("locks");
+      previous = 0;
+      if (!BarSequence::decode(p.cfg.layout).valid(p.cfg.v[1]))
+        p.cfg.layout = p.cfg.locks = 0;
     }
     timeScale.setValue(xml->getIntAttribute("stretch", 100),
                        sendNotificationSync);
@@ -3278,91 +3346,93 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
       };
     }
   }
-  void syncBoxes() {
+  Composer composer;
+  int64 previous = 0;
+  int prevLocks = 0;
+  void syncComposer() {
+    bool full = tabNow == 6, visible = showShape() || full;
+    composer.setVisible(visible);
+    if (!visible)
+      return;
     ScopedLock l(p.lock);
-    bool available = !p.loops.empty(), open = tabNow == 6,
-         active = available && !p.busy;
-    dice.setVisible(open);
-    dice.setEnabled(active);
-    boxes.setVisible(available && !open);
-    boxes.setButtonText(open ? "Volver" : "Patrones");
-    boxes.setEnabled(!p.busy);
-    auto &m = p.mixState[p.selected];
-    auto &plan = m.phrasing;
-    bool six = p.used.v[1] == 6,
-         eight = (p.used.v[1] == 8 || six) && !plan.three;
-    auto q = p.sequence(p.selected);
-    if (six && (plan.picks[0] < BarSequence::tag ||
-                BarSequence::decode(plan.picks[0]).count != q.count))
-      plan.picks = sixPicks(q.count == 8);
-    for (int i = 0; i < 2; i++) {
-      auto &b = sixButtons[i];
-      b.setVisible(open && six);
-      b.setEnabled(active);
-      bool selected = q.count == (i ? 8 : 6);
-      b.setColour(TextButton::buttonColourId,
-                  selected ? skin.hot : Colour(0xff343447));
-      b.setColour(TextButton::textColourOffId,
-                  selected ? skin.ink : skin.paper);
+    int n = full ? p.used.v[1] : p.cfg.v[1];
+    if (n < 1 || n > 8) {
+      composer.setVisible(false);
+      return;
     }
-    for (int i = 0; i < 8; i++) {
-      auto &b = bars8[i];
-      b.setVisible(open && eight && i < q.count);
-      b.setEnabled(active);
-      if (open && eight && i < q.count && !b.isPopupActive()) {
-        int w = 840 / q.count;
-        b.setBounds(44 + i * w, 488, w - 14, 38);
-        int choices = six ? 6 : 8;
-        if (b.getNumItems() != choices + (i ? 1 : 0)) {
-          b.clear(dontSendNotification);
-          for (int k = 0; k < choices; k++)
-            b.addItem(String::charToString('A' + k), k + 1);
-          if (i)
-            b.addItem(skin.lang.text("Estirar"), 9);
-        }
-        b.setSelectedId(1 + q.bar[i], dontSendNotification);
-        b.setColour(ComboBox::textColourId,
-                    q.bar[i] == 8 ? skin.mint : skin.hot);
+    auto &m = p.mixState[p.selected];
+    auto a = full ? p.sequence(p.selected) : BarSequence::decode(p.cfg.layout);
+    if (!full && (!p.cfg.layout || !a.valid(n))) {
+      a = BarSequence::recipe(n, n);
+      if (n == 3 && p.cfg.pattern) {
+        auto f = patternFor(p.cfg.pattern);
+        a.count = 4;
+        int pos = 0;
+        for (int k = 0; k < f.count(); k++)
+          for (int j = 0; j < f.width(k); j++)
+            a.bar[pos++] = j ? 8 : f.order[k];
       }
     }
-    int cols = plan.three ? 3 : 4;
-    auto order = orderOf(displayCode());
-    auto style = [&](TextButton &b, bool chosen, bool hint) {
-      b.setColour(TextButton::buttonColourId,
-                  chosen ? (hint ? skin.mint : skin.hot) : Colour(0xff343447));
-      b.setColour(TextButton::textColourOffId, chosen ? skin.ink : skin.paper);
+    composer.setEnabled(
+        !p.busy && (!full || (!p.loops.empty() && !p.dropped[p.selected])));
+    composer.setBounds(full ? 25 : 467, 416, full ? 864 : 422, 222);
+    composer.canUndo = full ? m.previousForm != -100 : previous != 0;
+    composer.sync(n, a, full ? m.locks : p.cfg.locks, full, skin.lang.english);
+  }
+  void setupComposer() {
+    addChildComponent(composer);
+    composer.more = [this] { showPatterns(); };
+    composer.edit = [this](BarSequence q, int locks) {
+      ScopedLock l(p.lock);
+      if (p.busy)
+        return;
+      if (tabNow == 6) {
+        auto &m = p.mixState[p.selected];
+        m.locks = locks;
+        if (q.pack() != p.sequence(p.selected).pack())
+          p.tryForm(q.pack());
+      } else {
+        previous = composer.q.pack();
+        prevLocks = p.cfg.locks;
+        p.cfg.layout = q.pack();
+        p.cfg.pattern = 0;
+        p.cfg.locks = locks;
+        p.msg = String(q.count) + (skin.lang.english ? " bars" : " compases");
+      }
+      syncComposer();
+      repaint();
     };
-    backForm.setVisible(open);
-    backForm.setEnabled(active && m.form != -1);
-    style(backForm, m.form == -1, true);
-    for (int j = 0; j < 16; ++j) {
-      auto &b = cells[j];
-      int k = j % 4;
-      b.setVisible(open && !eight && k < cols);
-      if (!open)
-        continue;
-      b.setEnabled(active);
-      b.setBounds(44 + (j / 4) * 210 + k * (192 / cols), 488, 192 / cols - 4,
-                  38);
-      style(b, k == order[j / 4], false);
-    }
-    for (int j = 0; j < 4; ++j) {
-      auto &b = picks[j];
-      b.setVisible(open);
-      if (!open)
-        continue;
-      int id = plan.picks[j];
-      b.setEnabled(active);
-      b.setButtonText(six          ? BarSequence::decode(id).label()
-                      : plan.three ? patternFor(id).label()
-                      : eight      ? eightLabel(choiceId(id, true))
-                                   : formName(id));
-      style(b,
-            m.form == (plan.three ? -1 - id
-                       : eight    ? choiceId(id, true)
-                                  : id),
-            true);
-    }
+    composer.undo = [this] {
+      ScopedLock l(p.lock);
+      if (p.busy)
+        return;
+      if (tabNow == 6)
+        p.tryForm(p.mixState[p.selected].previousForm);
+      else if (previous)
+        composer.edit(BarSequence::decode(previous), prevLocks);
+    };
+    composer.reset = [this] {
+      ScopedLock l(p.lock);
+      if (p.busy)
+        return;
+      if (tabNow == 6) {
+        p.mixState[p.selected].locks = 0;
+        p.tryForm(-1);
+      } else {
+        composer.edit(BarSequence::recipe(composer.n, composer.n), 0);
+        p.cfg.layout = 0;
+      }
+    };
+  }
+  void syncBoxes() {
+    ScopedLock l(p.lock);
+    boxes.setVisible(!p.loops.empty() && tabNow != 6 && p.used.v[1] <= 8);
+    boxes.setButtonText("Patrones");
+    boxes.setEnabled(!p.busy);
+    auto &plan = p.mixState[p.selected].phrasing;
+    if (p.used.v[1] == 6 && plan.picks[0] < BarSequence::tag)
+      plan.picks = sixPicks(p.takeBars(p.selected) == 8);
+    syncComposer();
   }
   void page(int tab) {
     tabNow = tab;
@@ -3633,9 +3703,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
   }
   TextButton rhythm, barButtons[8], lengthModes[3], sourceBars[3], toggleShape;
   bool transformInstead = false;
-  bool showShape() const {
-    return tabNow == 1 && p.cfg.v[1] == 3 && !transformInstead;
-  }
+  bool showShape() const { return tabNow == 1 && !transformInstead; }
 
 public:
   static int simplePattern(int mode, int extra) {
@@ -3662,37 +3730,28 @@ private:
     repaint();
   }
   void syncShape() {
-    bool edit = showShape(), three = tabNow == 1 && p.cfg.v[1] == 3;
-    auto id = p.cfg.pattern;
-    auto shape = patternFor(id);
-    auto show = [&](TextButton &b, bool visible, bool chosen, Colour tint) {
-      b.setVisible(visible);
-      if (!visible)
-        return;
-      b.setEnabled(!p.busy);
-      b.setColour(TextButton::buttonColourId,
-                  chosen ? tint : Colour(0xff363648));
-      b.setColour(TextButton::textColourOffId, chosen ? skin.ink : skin.paper);
-    };
+    bool edit = showShape();
     if (tabNow == 1)
       knobs[1].setVisible(false);
-    for (int i = 0; i < 8; i++)
-      show(barButtons[i], tabNow == 1, p.cfg.v[1] == i + 1, skin.hot);
+    for (int i = 0; i < 8; i++) {
+      auto &b = barButtons[i];
+      b.setVisible(tabNow == 1);
+      b.setEnabled(!p.busy);
+      bool on = p.cfg.v[1] == i + 1;
+      b.setColour(TextButton::buttonColourId,
+                  on ? skin.hot : Colour(0xff363648));
+      b.setColour(TextButton::textColourOffId, on ? skin.ink : skin.paper);
+    }
     for (int i = 4; i < 8; i++)
       knobs[i].setVisible(tabNow == 1 && !edit);
-    toggleShape.setVisible(three);
+    toggleShape.setVisible(tabNow == 1);
     toggleShape.setButtonText(edit ? String::fromUTF8("Transformación")
-                                   : String::fromUTF8("Ver compases"));
-    rhythm.setVisible(edit);
-    rhythm.setEnabled(!p.busy);
-    for (int i = 0; i < 3; i++) {
-      show(lengthModes[i], edit,
-           i == (!id            ? 0
-                 : shape.repeat ? 2
-                                : 1),
-           skin.mint);
-      show(sourceBars[i], edit && id, shape.extra == i, barColour(i));
-    }
+                              : skin.lang.english
+                                  ? "Composition"
+                                  : String::fromUTF8("Composición"));
+    syncComposer();
+    if (edit)
+      toggleShape.toFront(false);
   }
   Colour barColour(int i) const {
     return i == 0 ? skin.hot : i == 1 ? skin.mint : Colour(0xff67e4d7);
@@ -3762,12 +3821,22 @@ private:
                         current >= first && current < first + n);
       }
     }
-    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&rhythm),
+    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&composer),
                        [safe = Component::SafePointer<Panel>(this)](int id) {
                          if (!safe || !id)
                            return;
                          ScopedLock l(safe->p.lock);
-                         safe->selectShape(id - 1);
+                         if (safe->tabNow != 1 || safe->composer.n != 3)
+                           return;
+                         auto f = patternFor(id - 1);
+                         BarSequence q;
+                         q.count = id == 1 ? 3 : 4;
+                         int pos = 0;
+                         if (id > 1)
+                           for (int k = 0; k < f.count(); k++)
+                             for (int j = 0; j < f.width(k); j++)
+                               q.bar[pos++] = j ? 8 : f.order[k];
+                         safe->composer.apply(q);
                          safe->p.msg = id == 1 ? "Salida de 3 compases"
                                                : "Salida de 4 compases";
                          safe->refreshFields();
@@ -4150,6 +4219,8 @@ public:
         if (i == 0)
           p.manualTempo = knobs[0].getValue();
         if (i == 1) {
+          previous = 0;
+          p.cfg.layout = p.cfg.locks = p.cfg.pattern = 0;
           transformInstead = false;
           syncShape();
           repaint();
@@ -4197,7 +4268,7 @@ public:
       b.setColour(TextButton::textColourOffId, hot ? skin.ink : skin.paper);
       b.onClick = [this, i] { action(i); };
     }
-    addAndMakeVisible(rhythm);
+    addChildComponent(rhythm);
     setupShape();
     rhythm.setBounds(731, 596, 137, 29);
     rhythm.setButtonText(String::fromUTF8("Más órdenes..."));
@@ -4431,6 +4502,7 @@ public:
       p.msg = "Marcas intercambiadas";
     };
     setupBoxes();
+    setupComposer();
     setup3();
     lotSetup();
     advanced.setVisible(false);
@@ -4935,19 +5007,21 @@ public:
                                      .98f, 1.f);
             };
             if (tabNow == 6) {
-              bool longSeq = frame.used.v[1] == 8 || frame.used.v[1] == 6;
-              int parts = longSeq ? frame.sequence.count : 4;
+              int parts = frame.sequence.count;
               for (int i = 0; i < parts; i++) {
                 int x = 44 + 825 * i / parts,
                     w = 825 * (i + 1) / parts - 825 * i / parts;
                 bool current =
                     frame.playing && int(frame.cursor * parts / n) == i;
-                int letter = longSeq ? frame.sequence.bar[i]
-                                     : orderOf(frame.patternCode)[i];
+                int letter = frame.sequence.bar[i];
+                int owner = i;
+                while (owner > 0 && frame.sequence.bar[owner] == 8)
+                  --owner;
+                int tint = frame.sequence.bar[owner];
                 g.setColour(current ? orange.withAlpha(.15f)
-                                    : zoneColour(letter).withAlpha(.07f));
+                                    : zoneColour(tint).withAlpha(.07f));
                 g.fillRect(x, 144, w, 76);
-                g.setColour(current ? orange : zoneColour(letter));
+                g.setColour(current ? orange : zoneColour(tint));
                 g.drawVerticalLine(x, 144, 220);
                 g.setFont(skin.face(14, true));
                 g.drawText(String(i + 1) + "  /  " +
@@ -5196,39 +5270,8 @@ public:
       card(25, 300, 422, 222);
       card(467, 300, 422, 222);
       txt("01    Estructura", 45, 312, 300, 19, orange, true);
-      bool shape = frame.cfg.v[1] == 3 && !transformInstead;
-      if (shape) {
-        int id = frame.cfg.pattern;
-        auto form = patternFor(id);
-        txt(id ? String::fromUTF8("02    De 3 a 4")
-               : String("02    3 compases"),
-            487, 309, 212, 19, mint, true);
-        txt(!id ? String::fromUTF8("A, B y C duran un compás cada uno.")
-            : form.repeat ? "Repetir el bloque"
-                          : "Estirar el bloque",
-            487, 389, id ? 150 : 380, 15, paper, true);
-        int x = 487;
-        for (int j = 0; j < form.count(); ++j) {
-          int letter = id ? form.order[j] : j, width = id ? form.width(j) : 1;
-          int w = (id ? 95 : 127) * width;
-          auto col = barColour(letter);
-          g.setColour(col.withAlpha(.15f));
-          g.fillRoundedRectangle(float(x), 428, w - 4, 38, 6);
-          g.setColour(col);
-          g.drawRoundedRectangle(x + .5f, 428.5f, w - 5, 37, 6, 1);
-          g.setFont(skin.face(16, true));
-          g.drawText(String::charToString('A' + letter) +
-                         (width == 2 ? (skin.lang.english ? "   2 bars"
-                                                          : "   2 compases")
-                                     : ""),
-                     x, 428, w - 4, 38, Justification::centred, false);
-          x += w;
-        }
-        txt(!id           ? "Salida de 3 compases"
-            : form.repeat ? String::fromUTF8("4 compases · Se repite un bloque")
-                          : String::fromUTF8("4 compases · Sin repetir"),
-            487, 480, 239, 14, muted);
-      } else
+      bool shape = !transformInstead;
+      if (!shape)
         txt(String::fromUTF8("02    Transformación"), 487, 312, 220, 19, mint,
             true);
       for (int i = 0; i < (shape ? 4 : 8); i++)
@@ -5265,32 +5308,6 @@ public:
           muted);
     }
     if (tabNow == 6) {
-      card(25, 300, 864, 222);
-      txt("Patrones", 44, 310, 130, 19, mint, true);
-      txt(String::fromUTF8(
-              frame.used.v[1] == 6   ? "A–F · Salida"
-              : frame.used.v[1] == 8 ? "A–H · Un compás por casilla"
-              : frame.used.v[1] == 4 ? "Cada bloque ocupa 1 compás"
-                                     : "Cuatro posiciones de igual duración"),
-          176, 310, 525, 15, muted);
-      bool eight = frame.used.v[1] == 8 || frame.used.v[1] == 6;
-      int count = eight ? frame.sequence.count : 4;
-      for (int k = 0; k < count; ++k)
-        txt(String::fromUTF8(eight ? "Compás " : "Posición  ") + String(k + 1),
-            44 + (840 / count) * k, 343, eight ? 98 : 186, 15,
-            frame.playing && !frame.loops.empty() &&
-                    int(frame.cursor * count /
-                        frame.loops[frame.selected]->getNumSamples()) == k
-                ? orange
-                : paper,
-            true);
-      txt("Sugerencias para esta toma", 44, 415, 548, 15, mint, true);
-      txt(String::fromUTF8(
-              eight ? "A A repite. A — estira A durante dos compases. Elige "
-                      "Estirar en la segunda casilla."
-                    : "Elige una letra por posición. Exporta la versión que "
-                      "escuchas."),
-          44, 490, 810, 15, muted);
     }
     if (tabNow == 5) {
       card(25, 300, 864, 222);
@@ -5361,7 +5378,7 @@ public:
               "Pasa el ratón sobre cada ajuste para ver su función. "
               "   •    Doble clic para restablecer."),
           27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.5"), 714, 600, 181, 14,
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.6"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -6282,6 +6299,62 @@ int runLoopsTest() {
       panel.showLot();
     }
   }
+  for (int n = 1; n <= 8; n++)
+    for (int dest : {n, 2, 4, 8, 16})
+      if (dest >= n)
+        for (bool stretch : {true, false}) {
+          auto q = BarSequence::recipe(n, dest, stretch);
+          if (!q.valid(n) || BarSequence::decode(q.pack()).label() != q.label())
+            return 180;
+        }
+  {
+    Composer c;
+    c.sync(6, BarSequence::recipe(6, 8), 3, true, false);
+    for (int i = 0; i < 20; i++) {
+      c.roll();
+      if (c.total != 4)
+        return 183;
+      for (auto a : c.picks)
+        if (!c.allowed(a) || a.bar[0] != 0 || a.bar[1] != 8)
+          return 184;
+    }
+    c.sync(6, c.q, 255, true, false);
+    if (c.total)
+      return 185;
+  }
+  panel.demoBars(8);
+  p.cfg.pattern = 0;
+  p.cfg.layout = BarSequence::recipe(8, 16).pack();
+  p.cfg.locks = 3;
+  p.generate();
+  while (p.busy)
+    Thread::sleep(10);
+  if (p.loops.size() != 1 || p.takeBars(0) != 16 ||
+      p.loops[0]->getNumSamples() != int(round(44100. * 3840 / 137.5)))
+    return 181;
+  panel.showBoxes();
+  snap("dieciseis.png");
+  {
+    MemoryBlock data;
+    p.getStateInformation(data);
+    Plugin copy;
+    copy.setStateInformation(data.getData(), int(data.getSize()));
+    if (copy.loops.size() != 1 || copy.takeBars(0) != 16 ||
+        copy.mixState[0].locks != 3 || !copy.mixState[0].original)
+      return 182;
+    auto h = Plugin::audioHash(*copy.loops[0]);
+    copy.tryForm(-1);
+    while (copy.busy)
+      Thread::sleep(5);
+    if (copy.takeBars(0) != 8)
+      return 186;
+    copy.tryForm(copy.mixState[0].previousForm);
+    while (copy.busy)
+      Thread::sleep(5);
+    if (copy.takeBars(0) != 16 || Plugin::audioHash(*copy.loops[0]) != h)
+      return 187;
+  }
+  std::cout << "1-8 to 16 + state OK" << std::endl;
   std::cout << "3 to 4 batch + export OK" << std::endl;
   return 0;
 }
