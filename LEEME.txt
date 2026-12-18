@@ -1,4 +1,4 @@
-LOOPS MAKER 3.3 | papielguapo
+LOOPS MAKER 3.4 | papielguapo
 
 ¿Solo quieres usar el sample?
 Pide el WAV exportado. Arrástralo a tu DAW. No necesitas instalar LOOPS MAKER.
@@ -14,9 +14,9 @@ Usa el BPM del loop si quieres que coincida con la cuadrícula.
    En FL Studio ve a Options > Manage plugins > Find installed plugins.
 4. Pulsa Escuchar original y arrastra los extremos verdes del tramo elegido.
    La toma 01 respeta el inicio del tramo marcado. Para conservar el fraseo usa
-   Melodía limpia y Key de salida en Libre.
+   Melodía limpia y Tonalidad en Libre.
    Elige Sin IA y pulsa Sacar loops. Usa Escuchar o entra en Banco.
-   Key de salida se aplica a nuevas tomas. Pulsa la tonalidad junto a Arrastrar WAV
+   Tonalidad se aplica a nuevas tomas. Pulsa la tonalidad junto a Arrastrar WAV
    para cambiar solo la toma que escuchas. Original revierte ese cambio.
 
 ¿Quieres separar la voz o la melodía?
@@ -27,3 +27,19 @@ La separación se ejecuta en CPU en tu equipo.
 
 Con Compases en 3, usa el menú 3 → 4. A×2 B C estira el primer compás.
 A A B C lo repite. Pulsa Sacar loops para aplicar el patrón.
+
+Abre Patrones y pulsa una letra por posición. Prueba A B A C.
+Original recupera la toma de partida. Arrastra el WAV para conservar tu versión.
+
+Con 8 compases, elige A–H en cada casilla. El dado renueva las cuatro propuestas.
+
+El engranaje permite elegir español o inglés. La preferencia se guarda por usuario.
+El metrónomo marca los cuatro tiempos durante la escucha del loop y acentúa el primero. Se oye en la salida del plugin. Desactívalo antes de grabar esa salida en el DAW. Los WAV que exportas o arrastras desde el plugin siempre salen sin clic.
+
+En Piano, elige Teclado en el menú Gate y pulsa un corte en la onda. La nota MIDI 60 reproduce ese corte a su velocidad base. Las demás notas cambian la velocidad y la altura. Puedes tocar acordes. Hay hasta doce voces simultáneas. En Gate, One Shot y Choke se mantienen los cortes independientes. Ambos VST3 aceptan notas y envían al host las pulsaciones del teclado virtual si el DAW tiene habilitadas las rutas. En FL Studio, usa Instrument en el Channel Rack para tocar desde el Piano Roll. La versión de efecto necesita enrutamiento MIDI.
+
+Pulsa la tonalidad junto a Arrastrar WAV para editar solo esa toma. Semitonos permite de −12 a +12 desde el audio base. Mayor y Menor permiten elegir una tonalidad. Pasar a menor o mayor conserva la tónica y adapta los grados III, VI y VII entre mayor y menor natural. Es una aproximación espectral. Los acordes densos, la percusión y las voces pueden producir artefactos. Original en ese menú deshace el ajuste de tono. El selector superior de generación sigue usando la escala relativa para cambios de modo.
+
+Arrastra la onda grande desde Crear, Banco o Patrones para sacar el loop completo. En Piano, arrastra desde el interior de un segmento o desde una tecla para sacar un WAV individual. Las marcas se arrastran para editar límites. En Teclado, las teclas exportan el corte seleccionado a distintas alturas. La onda sigue exportando el corte de origen con sus propios ajustes.
+
+Exportar WAV por nota guarda las teclas activas en una carpeta nueva. Cada archivo incluye el número MIDI y la nota de disparo, por ejemplo 060_C5. Se aplican la reversa, los semitonos y el nivel del corte. Los archivos arrastrados permanecen en Música/LOOPS MAKER/Playlist y los cortes en su subcarpeta Slices. Mantén esos archivos donde están si tu DAW los referencia. Para cambiar de equipo, incluye los WAV al copiar el proyecto.

@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.3.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.4.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases sin añadir batería ni 808.
 
@@ -14,9 +14,9 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 
 1. Arrastra una canción. Pulsa **Escuchar original** para oír el tramo en bucle o haz clic en la onda superior para saltar a un punto. Arrastra los extremos verdes para elegir el inicio y el final. Si haces clic fuera del tramo puedes explorar el resto de la canción sin cambiar la selección. **Todo** recupera la canción completa.
 2. Deja **Sin IA** para trabajar con la mezcla. El menú permite extraer **Melodía**, **Melodía + voz** o **Solo voz**. La separación se ejecuta al generar.
-3. Elige compases, cantidad de loops y, si quieres, una **Key de salida**. Pulsa **Sacar loops** y después **Escuchar**. Las flechas cambian de toma. Arrastra el WAV al Playlist cuando encuentres algo que te guste.
+3. Elige compases, cantidad de loops y, si quieres, una **Tonalidad**. Pulsa **Sacar loops** y después **Escuchar**. Las flechas cambian de toma. Arrastra el WAV al Playlist cuando encuentres algo que te guste.
 
-**Melodía limpia** es el punto de partida en una instancia nueva. Mantiene el orden, con reversa, semitonos y reducción espectral a cero. Si ya tenías una sesión abierta, elige ese estilo para recuperar estos ajustes. Usa Key de salida en Libre para mantener la tonalidad.
+**Melodía limpia** es el punto de partida en una instancia nueva. Mantiene el orden, con reversa, semitonos y reducción espectral a cero. Si ya tenías una sesión abierta, elige ese estilo para recuperar estos ajustes. Usa Tonalidad en Libre para mantener la tonalidad.
 
 **Para conservar el fraseo**, marca dónde quieres empezar con el extremo verde izquierdo. Cuando acotas un tramo, la toma 01 empieza en ese punto, incluso al usar IA sobre la selección. Las otras tomas buscan entradas distintas dentro de la región, dando prioridad al sonido sostenido después de una pausa. Si quieres explorar alternativas cambia Variación o pulsa Rehacer uno.
 
@@ -24,13 +24,54 @@ El generador busca una frase continua. Los cortes contiguos se reproducen sin ba
 
 La preescucha conserva la posición cuando la interfaz está ocupada y suaviza las transiciones de transporte durante unos 3 ms. Esta transición solo afecta a la escucha.
 
+## Patrones
+
+### Del plugin al DAW
+
+Arrastra la onda grande desde Crear, Banco o Patrones para sacar el loop completo. En Piano, arrastra desde el interior de un segmento o desde una tecla para sacar un WAV individual. Las marcas se arrastran para editar límites. En Teclado, las teclas exportan el corte seleccionado a distintas alturas. La onda sigue exportando el corte de origen con sus propios ajustes.
+
+Exportar WAV por nota guarda las teclas activas en una carpeta nueva. Cada archivo incluye el número MIDI y la nota de disparo, por ejemplo 060_C5. Se aplican la reversa, los semitonos y el nivel del corte. Los archivos arrastrados permanecen en Música/LOOPS MAKER/Playlist y los cortes en su subcarpeta Slices. Mantén esos archivos donde están si tu DAW los referencia. Para cambiar de equipo, incluye los WAV al copiar el proyecto.
+
+### Escucha y teclado MIDI
+
+El engranaje permite elegir español o inglés. La preferencia se guarda por usuario.
+El metrónomo marca los cuatro tiempos durante la escucha del loop y acentúa el primero. Se oye en la salida del plugin. Desactívalo antes de grabar esa salida en el DAW. Los WAV que exportas o arrastras desde el plugin siempre salen sin clic.
+
+En Piano, elige Teclado en el menú Gate y pulsa un corte en la onda. La nota MIDI 60 reproduce ese corte a su velocidad base. Las demás notas cambian la velocidad y la altura. Puedes tocar acordes. Hay hasta doce voces simultáneas. En Gate, One Shot y Choke se mantienen los cortes independientes. Ambos VST3 aceptan notas y envían al host las pulsaciones del teclado virtual si el DAW tiene habilitadas las rutas. En FL Studio, usa Instrument en el Channel Rack para tocar desde el Piano Roll. La versión de efecto necesita enrutamiento MIDI.
+
+Pulsa la tonalidad junto a Arrastrar WAV para editar solo esa toma. Semitonos permite de −12 a +12 desde el audio base. Mayor y Menor permiten elegir una tonalidad. Pasar a menor o mayor conserva la tónica y adapta los grados III, VI y VII entre mayor y menor natural. Es una aproximación espectral. Los acordes densos, la percusión y las voces pueden producir artefactos. Original en ese menú deshace el ajuste de tono. El selector superior de generación sigue usando la escala relativa para cambios de modo.
+
+![Teclado cromático](docs/teclado.png)
+
+![English interface](docs/english.png)
+
+### Casillas y sugerencias
+
+![Ocho compases, cuatro sugerencias y un dado](docs/patrones.png)
+
+Pulsa **Patrones** sobre la onda. Cada columna indica una posición en el loop. Elige una letra en cada columna para reproducir los bloques en ese orden. En cuatro compases cada letra dura un compás. En ocho se habilitan ocho casillas independientes de A a H, una por compás. Las etiquetas sobre la onda muestran la posición y la letra de origen. El número iluminado sigue la reproducción. En otras longitudes cada posición ocupa una cuarta parte del loop.
+
+- **A B C D** conserva el orden. **A B A C** vuelve al inicio antes de cerrar. **A A B D** repite el motivo y mantiene el final.
+- Con cuatro letras hay 256 secuencias posibles. Con el modo 3 → 4 activo en el lote se ofrecen tres letras de origen y cuatro posiciones. Puedes repetirlas libremente en 81 secuencias y probar las sugerencias de estiramiento. El menú 3 → 4 de Crear conserva los 54 patrones que utilizan las tres partes.
+- Las cuatro sugerencias iniciales valoran las notas compartidas, los cambios de energía y el enlace entre el final y el inicio. La puntuación orienta la escucha. Prueba otras casillas si la canción tiene cambios de tempo o armonía compleja.
+- El dado **Otras cuatro** renueva las propuestas y mantiene la reproducción actual. Pulsa una propuesta para aplicarla. En ocho compases las sugerencias iniciales conservan parejas de compases. El dado explora letras independientes. Prueba **A B C D A B G H** para volver al inicio y conservar el final.
+- **Original** recupera el audio de partida de la toma mientras esté en el lote. Al cambiar de patrón se usa la fuente de partida. Para conservar una edición, arrastra el WAV o guárdala en Banco → Mis guardados. Las copias anteriores del banco permanecen intactas. Al reabrir una toma guardada vuelves a trabajar con el WAV resultante.
+
+## Elegir una frase
+
+El análisis busca entradas después de una respiración, notas que se sostienen y finales que enlazan bien con el principio. Da menos prioridad a regiones solapadas en las primeras posiciones. Con todo el tema seleccionado y Stretch al 100 %, permite un ajuste global cercano al número entero de compases del tempo estimado. Los ataques internos mantienen su distancia relativa. Una selección manual desactiva ese ajuste.
+
+Durante la escucha, cambia de toma con las flechas para comparar desde el mismo punto. La compensación de volumen usa el nivel medio y un límite de pico. Solo afecta a la preescucha.
+
+Marca una toma con ★ y pulsa **Más como este** para buscar una nueva frase con notas y dinámica parecidas dentro de la fuente del lote. La añade al final si hay espacio y encuentra otro inicio. Funciona con lotes analizados de menos de 32 tomas. Una región muy breve puede no ofrecer otra frase.
+
 ## Pasar de tres compases a cuatro
 
 ![Selector 3 a 4 en Crear](docs/ritmo.png)
 
 1. En Crear, marca tres compases con los extremos verdes y ajusta **Compases** a **3**. El menú **3 → 4** aparece junto a Estructura.
 2. Los compases de origen se llaman A, B y C. Elige cuál quieres alargar o repetir y en qué orden. Pulsa **Sacar loops**. Para empezar prueba con una sola toma.
-3. **A×2 B C** ocupa dos compases con A estirado y uno con cada parte restante. **A A B C** vuelve a disparar el primer compás. **A B A C** intercala la repetición. El tempo de salida determina la duración de los cuatro compases en 4/4. Para conservar el tono elige Key libre y cero semitonos.
+3. **A×2 B C** ocupa dos compases con A estirado y uno con cada parte restante. **A A B C** vuelve a disparar el primer compás. **A B A C** intercala la repetición. El tempo de salida determina la duración de los cuatro compases en 4/4. Para conservar el tono elige Tonalidad en Libre y cero semitonos.
 
 Hay 18 patrones de estiramiento y 36 de repetición. Cada uno incluye las tres partes. El menú también permite **Mantener 3 compases**. Los proyectos anteriores conservan la duración que tenían. El patrón se guarda en el proyecto y en los presets personales. Rehacer uno conserva la estructura del lote.
 
@@ -59,9 +100,9 @@ Los estilos conservan el número de loops y los compases. Reinician Stretch al 1
 
 **Sync** toma el BPM del proyecto al generar. Si no llega el tempo, pulsa Play. Desactiva Sync y haz doble clic en BPM para introducir un valor de 40 a 240.
 
-**Para cambiar una toma del lote**, púlsala en Banco y abre el menú de tonalidad junto a Arrastrar WAV. Elige otra nota dentro del mismo modo mayor o menor. Conserva el ritmo, los cortes y las demás tomas. Cada cambio parte del mismo audio para evitar degradación. Original revierte la transposición durante el lote. El WAV exportado y el arrastre usan la versión que escuchas. Si ya era favorita, guarda otra copia en Mis guardados para conservar el cambio.
+**Para cambiar una toma del lote**, púlsala en Banco y abre el menú de tonalidad junto a Arrastrar WAV. Elige semitonos, otra tonalidad o la conversión aproximada del modo. Conserva el ritmo, los cortes y las demás tomas. Cada cambio parte del mismo audio para evitar degradación. Original revierte la transposición durante el lote. El WAV exportado y el arrastre usan la versión que escuchas. Si ya era favorita, guarda otra copia en Mis guardados para conservar el cambio.
 
-**Key de salida** ofrece 12 tonalidades mayores y 12 menores. En **Libre** se aplica el control Semitonos. Si eliges una escala, el plugin estima la tonalidad de cada loop una vez montados los cortes y la transpone con el menor desplazamiento posible al generar o rehacer. Mantiene el tempo y la duración. Las tomas existentes y el proyecto del DAW no cambian.
+**Tonalidad** ofrece 12 tonalidades mayores y 12 menores. En **Libre** se aplica el control Semitonos. Si eliges una escala, el plugin estima la tonalidad de cada loop una vez montados los cortes y la transpone con el menor desplazamiento posible al generar o rehacer. Mantiene el tempo y la duración. Las tomas existentes y el proyecto del DAW no cambian.
 
 Si los modos difieren, usa la relativa que comparte las mismas notas. Por ejemplo, si pides La menor para una frase en Do mayor, conserva Do mayor. No reescribe acordes. La etiqueta de cada toma muestra la tonalidad estimada con la transposición aplicada. La detección puede fallar en voces aisladas o audio ambiguo. Si no detecta tono, conserva el original. Al abrir proyectos anteriores la antigua referencia pasa a Libre para evitar transposiciones accidentales.
 
@@ -94,7 +135,7 @@ Auto e Iguales reinician las ediciones. Cada loop mantiene sus marcas mientras e
 
 ★ guarda una copia WAV y su mapa de cortes .lmk en Música/LOOPS MAKER/Favoritos. Si editas después, usa **Guardar WAV + cortes** para guardar la nueva versión. Guarda las tomas importantes antes de generar otro lote o pulsar Abrir toma, que sustituye el lote. El instrumento guarda la versión activa de la toma seleccionada en el proyecto, sin el historial A/B. Conserva los archivos de Favoritos y Playlist que use el DAW.
 
-**Tiempo y tono.** Stretch va del 50 al 200 %. Al 150 % se estira una porción más corta del original, manteniendo el tono y la duración final del lote. Semitonos controla la transposición por separado. Vuelve a generar para escuchar los cambios. La tonalidad junto a los favoritos es una estimación del loop ya procesado. Los WAV exportados incluyen esa estimación en el nombre. Las notas del piano disparan cortes, no transponen a esas notas.
+**Tiempo y tono.** Stretch va del 50 al 200 %. Al 150 % se estira una porción más corta del original, manteniendo el tono y la duración final del lote. Semitonos controla la transposición por separado. Vuelve a generar para escuchar los cambios. La tonalidad junto a los favoritos es una estimación del loop ya procesado. Los WAV exportados incluyen esa estimación en el nombre. Teclado reproduce un mismo corte a diferentes alturas. Los demás modos asignan cortes a notas.
 
 **Biblioteca.** Escribe un nombre y pulsa Guardar. Mis presets recupera los ocho ajustes, Stretch y el enlace al tempo. Se crean archivos XML en %APPDATA%/papielguapo/LOOPS MAKER/Presets. Los presets no contienen audio. Si repites un nombre se guarda otra copia.
 

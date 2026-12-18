@@ -1,7 +1,8 @@
-# Pruebas de LOOPS MAKER 3.3.0
+# Pruebas de LOOPS MAKER 3.4.0
 
 Pruebas locales en Windows x64, compilación Release, con los procesadores y editores de instrumento y efecto en ejecutables independientes.
 
+- Comprobación de las 256 secuencias, cambio sincronizado de toma, reordenación de bloques y restauración del audio base. Comprobación de una sugerencia de 3 → 4 y de la protección de la favorita al buscar otra frase.
 - Prueba de 54 patrones con tres frecuencias de referencia, comprobación del orden y de la altura por compás. Conversión de tres a cuatro compases en ambos modos con un lote de prueba a 137,50 BPM.
 - Reproducción a 48 kHz con bloques de 512 muestras mientras otro hilo retiene el bloqueo de la interfaz durante 32 bloques seguidos. Comparación de las 16 384 muestras del canal izquierdo con la interpolación de referencia y verificación del cursor al recuperar el acceso. Comprobación de continuidad al saltar y pausar.
 - Señal de 440 Hz durante tres compases con doce cortes consecutivos. Comparación de la onda interior con la señal de referencia y comprobación de ocho repeticiones de un compás en una selección corta. Verificación del inicio de la primera toma frente a la posición elegida a mano.
@@ -12,5 +13,13 @@ Pruebas locales en Windows x64, compilación Release, con los procesadores y edi
 - Edición automática, unión, división, movimiento y silencio de cortes. MIDI y restauración de estado del instrumento.
 - Puntuación de candidatos, pruebas internas del procesador de efectos de la versión anterior y conmutación entre original y procesado.
 - Dos favoritos, preparación de archivos para arrastre múltiple, descarte de tres tomas, exportación de las 17 activas y recuperación de una descartada. Guardado y apertura de una toma con cortes.
+
+- Comprobación de las 64 combinaciones de origen y posición con ocho compases. Secuencia inversa, conservación de longitud y 24 cambios de sugerencias sin alterar la toma.
+- Señal de prueba con 32 pulsos de metrónomo en ocho compases y acento en los ocho primeros tiempos. Comprobación de silencio de la fuente.
+- Acordes sintéticos de Do mayor y Do menor. Verificación espectral de la tercera, la fundamental y la quinta en ambas direcciones. El resultado depende del material.
+- Prueba de cuatro notas MIDI simultáneas, dos de ellas separadas por una octava. Comprobación de note off, salida MIDI del teclado virtual, WAV individuales y un corte invertido con transposición de doce semitonos.
+- Capturas de la interfaz en español e inglés.
+
+- Carga de los dos binarios VST3 en Pedalboard 0.9.26. Paso de audio estéreo por el efecto, restauración de una toma y respuesta del instrumento a las notas 60, 64, 67 y 71 con silencio previo al disparo.
 
 Queda por validar en FL Studio la recepción del arrastre múltiple, la interacción con el transporte real y la reapertura del proyecto. Las pruebas no miden la calidad artística ni garantizan una separación sin residuos. El audio de prueba es privado.

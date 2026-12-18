@@ -93,7 +93,8 @@ Profile describe(const Buf &audio) {
   p.quality = mean < .0064f ? 0 : 100 * jlimit(0.f, 1.f, score);
   return p;
 }
-std::vector<int> rankTakes(const std::vector<Profile> &all) {
+std::vector<int> rankTakes(const std::vector<Profile> &all, bool pin = false,
+                           const std::vector<Motif> *spans = nullptr) {
   std::vector<int> order;
   std::vector<float> penalties(all.size());
   for (int pass = 0; pass < (int)all.size(); pass++) {
@@ -104,6 +105,8 @@ std::vector<int> rankTakes(const std::vector<Profile> &all) {
         top = all[i].quality - penalties[i];
         winner = i;
       }
+    if (pin && pass == 0)
+      winner = 0;
     order.push_back(winner);
     penalties[winner] = 1.e9f;
     for (int i = 0; i < (int)all.size(); i++) {
@@ -113,6 +116,13 @@ std::vector<int> rankTakes(const std::vector<Profile> &all) {
         d += x * x;
       }
       penalties[i] = jmax(penalties[i], 48 * expf(-d * 1.6f));
+      if (spans && (*spans)[winner].span > 0) {
+        auto &prev = (*spans)[winner];
+        auto &now = (*spans)[i];
+        float shared = jmax(0.f, 1.f - float(std::abs(prev.start - now.start)) /
+                                           prev.span);
+        penalties[i] = jmax(penalties[i], 42 * shared * shared);
+      }
     }
   }
   return order;
