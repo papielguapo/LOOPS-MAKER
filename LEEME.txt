@@ -1,4 +1,14 @@
-LOOPS MAKER 3.6 | papielguapo
+LOOPS MAKER 3.7 | papielguapo
+
+Arrastra una canción y abre Studio → Buscar mejores zonas. Escucha una zona,
+crea el lote y arrastra el WAV. En Patrones, mantén Mayús al pulsar una
+propuesta para probarla. Con clic derecho fijas bloques. Para sustituir uno
+suelta un archivo sobre su casilla en Patrones.
+
+Studio guarda los nuevos WAV y MIDI en Música/LOOPS MAKER/Studio. El historial
+opcional conserva cinco lotes locales y puede ocupar bastante espacio. Guarda
+el lote actual antes de cargar una entrada. Consulta README.md para los atajos,
+las condiciones de la sincronización y los límites de cada herramienta.
 
 ¿Solo quieres usar el sample?
 Pide el WAV exportado. Arrástralo a tu DAW. No necesitas instalar LOOPS MAKER.

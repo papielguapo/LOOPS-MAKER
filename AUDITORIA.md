@@ -1,7 +1,9 @@
-# Pruebas de LOOPS MAKER 3.6.0
+# Pruebas de LOOPS MAKER 3.7.0
 
 Pruebas locales en Windows x64, compilación Release, con los procesadores y editores de instrumento y efecto en ejecutables independientes.
 
+- Prueba de 24 transformaciones sobre un segundo de audio. Combinación de un segundo archivo, creación de variantes y secciones, nueva secuencia MIDI y perfil local. En el efecto se verificaron 12 cortes y un WAV estéreo flotante de 1 231 593 muestras por canal a 44,1 kHz. Carga de estados de 3.6 y 3.7 con Pedalboard y notas MIDI 60, 64, 67 y 71.
+- Studio. Edición de un compás en una copia, comparación del hash de origen y verificación muestra a muestra del primer bloque fijado. Búsqueda de zonas, estimación de armonía, exportación de acordes MIDI y WAV flotante, escritura de historial en directorio de prueba.
 - Composición de 1 a 8 compases de origen. Prueba de codificación y lectura en ambas modalidades para cada salida disponible. Render de 8 a 16 a 137,50 BPM, estado con candados, recuperación de la base y comparación del hash tras reconstruir el arreglo.
 - Prueba de variaciones con el primer bloque fijado y con todas las posiciones bloqueadas.
 - Comprobación de las 256 secuencias, cambio sincronizado de toma, reordenación de bloques y restauración del audio base. Comprobación de una sugerencia de 3 → 4 y de la protección de la favorita al buscar otra frase.

@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.6.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.7.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases de origen y hasta 16 de salida sin añadir batería ni 808.
 
@@ -9,6 +9,37 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 ![Crear con el selector de tonalidad de salida](docs/loops.png)
 
 [Guía de instalación y envío de samples](LEEME.txt)
+
+## Studio · guía rápida
+
+**Para encontrar un sample** arrastra una canción, elige el número de compases y pulsa **Studio → Buscar mejores zonas**. El plugin selecciona y reproduce la primera candidata. **Studio → Zonas y densidad** permite escuchar las demás. Pulsa **Crear y escuchar** y arrastra la onda grande al DAW.
+
+**Para conservar un motivo** abre Patrones y fija una letra con el botón derecho. En **Studio → Crear versiones**, elige **Combinar sin cambiar los bloques fijados**. Necesitas otra toma de la misma duración y espacio libre. Se generan hasta 20 versiones con el material del lote, hasta el límite total de 32 tomas. En las propuestas de Patrones mantén pulsado Mayús mientras mantienes el botón del ratón sobre una sugerencia para preescucharla.
+
+![Regiones y acordes estimados en Patrones](docs/studio.png)
+
+### Herramientas de escucha
+
+- **Zonas y densidad** ordena hasta ocho frases de la selección según sus entradas, cierres, armonía y cambios de energía. Las líneas sobre la onda indican candidatas. Ambient, Melody y Bounce describen la actividad estimada. La marca Vox necesita una separación de voz ya disponible para el mismo tramo. Pulsa Todo antes de repetir la búsqueda sobre la canción completa.
+- **A/B** compara tomas. Fija A, elige otra y pulsa Alternar. Con la opción de cambio al compás activa, ambas tomas en reproducción y el DAW enviando posición musical, el cambio ocurre en el primer bloque de audio del nuevo compás. Si el host no proporciona la posición de inicio del compás se asume 4/4. No modifica el tempo del proyecto.
+- **Priorizar tomas como esta** activa un perfil de escucha local a la instancia. Se actualiza con favoritos y descartes y modifica la clasificación del próximo lote. Bórralo desde Escucha. **Evitar duplicados** filtra huellas muy parecidas y puede devolver menos tomas de las solicitadas.
+- **Acordes y correlación estéreo** muestra un acorde estimado por compás en Patrones. Un signo de interrogación indica confianza insuficiente. Una correlación negativa indica posible cancelación en mono. Comprueba el resultado en **Editar en una copia → Mono**.
+
+### Transformar sin perder la toma
+
+- **Patrones rápidos** ofrece Natural, Hook, Bounce y Progressive. El porcentaje de creatividad cambia la probabilidad de reutilizar un compás anterior en **Crear variación**. Si quieres el orden original, usa Natural.
+- En **Patrones**, pulsa una letra y **Editar en una copia**. Puedes invertir, transponer, alterar el nivel, fundir, silenciar o sustituir ese compás. También puedes soltar un archivo sobre una casilla o su zona en la onda. Las transformaciones se imprimen en una toma adicional. Guarda un WAV antes de volver a componer desde la base de una toma estirada.
+- **Crear versiones** permite combinar archivos alternando compases, superponer tomas o transferir la dinámica de una toma a otra. El plugin estima el tono y ajusta la duración. La duración de cada nueva toma coincide con la original. Las versiones Intro, Estribillo, Verso, Puente y Final emplean ajustes de filtro, nivel y tono. Evolution crea cuatro variaciones. Son puntos de partida para un arreglo.
+- **Editar en una copia** incluye intercambio estéreo, recorte de silencios, velocidad, afinación en pasos de 10 cents y fundidos. A media velocidad se oye la primera mitad, al doble se repite dos veces. **Vinilo** combina oscilación de velocidad, saturación, ruido y filtro. Ajusta cada parámetro y pulsa Crear versión vinilo.
+- **Piano** incluye teclado mono o polifónico, ataque y final suaves, ajuste de los cortes a la escala estimada y creación de una secuencia MIDI con pequeñas variaciones temporales. Arrastrar secuencia MIDI usa el mapa de cortes actual.
+
+### Atajos y archivos
+
+Con el foco en el plugin, usa Espacio para reproducir, flechas para navegar, F para favorito, Supr para descartar, R para rehacer una toma y 1–9 para elegirla. Ctrl+Z y Ctrl+Y alternan el último cambio de composición. El DAW puede capturar estas teclas. Al mover los extremos del original, Mayús ajusta a compases estimados y Alt busca un ataque cercano.
+
+**Studio → Exportar** guarda MIDI de acordes, WAV flotante de 32 bits y sonidos por ataque en Música/LOOPS MAKER/Studio. Los sonidos son fragmentos de la toma, que pueden contener varios instrumentos. El arrastre normal sigue generando WAV de 24 bits.
+
+**Historial** conserva los cinco últimos lotes guardados en el equipo, compartidos entre instancias. Activa el guardado previo a la generación o guarda manualmente. Cargar una entrada sustituye el lote actual. Guarda tu trabajo antes. Al recuperar el historial se restaura el audio del lote. La preescucha del original requiere volver a cargar la fuente. Las copias pueden ocupar cientos de MB. El historial es opcional y no cubre cambios posteriores al último guardado.
 
 ## Del audio al Playlist
 

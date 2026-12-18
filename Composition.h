@@ -6,6 +6,11 @@ struct Composer final : Component {
   bool full = false, en = false, edge = false;
   std::function<void(Q, int)> edit;
   std::function<void()> undo, reset, more;
+  std::function<void(Q)> preview;
+  std::function<void()> endPreview;
+  bool previewing = false;
+  std::function<void(int)> fx;
+  int active = -1;
   bool canUndo = false;
   std::array<Q, 4> picks;
   int total = 0;
@@ -158,7 +163,21 @@ struct Composer final : Component {
           Colour::fromHSV(std::fmod(.60f + .137f * k, 1.f), .48f, .98f, 1.f);
       box(left, y, right - left - 3, 36,
           q.bar[i] == 8 ? String::fromUTF8("—") : String::charToString('A' + k),
-          100 + i, c, c.interpolatedWith(bg, i == over ? .50f : .83f), 16);
+          100 + i, i == this->active ? bg : c,
+          c.interpolatedWith(bg, i == this->active ? .33f
+                                 : i == over       ? .50f
+                                                   : .83f),
+          16);
+      if (q.bar[i] == 8) {
+        g.setColour(c.interpolatedWith(bg, .83f));
+        g.fillRect(left - 7, y + 6, 12, 24);
+      }
+      if (q.bar[i] != 8 && end(i) > i && right - left >= 40) {
+        g.setColour(c);
+        g.setFont(11.f);
+        g.drawText(String::fromUTF8("×") + String(end(i) - i + 1), left + 1,
+                   y + 20, right - left - 3, 14, Justification::centred);
+      }
       g.setColour(c);
       if (locks & (1 << i)) {
         g.fillRoundedRectangle(float(left + 3), float(y + 6), 7, 6, 1);
@@ -172,8 +191,8 @@ struct Composer final : Component {
                 tr(" de origen", " source bars"),
             violet, 18);
       label(410, 7, 440,
-            tr("Clic para elegir · Arrastra el borde para estirar",
-               "Click to edit · Drag the edge to stretch"),
+            tr("Mayús + propuesta para escuchar · Clic para aplicar",
+               "Shift + suggestion to preview · Click to apply"),
             muted);
       for (int i = 0; i < 4; i++)
         btn(20 + 188 * i, 132, 182,
@@ -186,7 +205,7 @@ struct Composer final : Component {
     } else
       label(20, 161, w,
             tr("Clic para editar · Arrastra el borde para estirar",
-               "Click to edit · Drag the edge to stretch"),
+               "Shift + suggestion to preview · Click to apply"),
             muted, 13);
     int by = full ? 176 : 188, bx = full ? 480 : 20;
     btn(bx, by, 112, tr("Deshacer", "Undo"), 40, false, canUndo);
@@ -239,6 +258,9 @@ struct Composer final : Component {
       a.bar[i] = 8;
       m.addItem(9, tr("Estirar anterior", "Stretch previous"), allowed(a),
                 q.bar[i] == 8);
+      if (full)
+        m.addItem(11, tr("Editar en una copia…", "Edit as copy…"),
+                  !(locks & (1 << i)));
       m.addItem(10, tr("Fijar bloque", "Lock block"), true,
                 (locks & (1 << i)) != 0);
     }
@@ -248,6 +270,10 @@ struct Composer final : Component {
           if (!s || !id || !s->isShowing() || !s->isEnabled() ||
               s->q.pack() != code)
             return;
+          if (id == 11) {
+            s->fx(i);
+            return;
+          }
           if (id == 43) {
             s->more();
             return;
@@ -271,6 +297,11 @@ struct Composer final : Component {
     int id = hit(e.getPosition());
     if (id < 1)
       return;
+    if (id >= 30 && id <= 33 && e.mods.isShiftDown() && preview) {
+      previewing = true;
+      preview(picks[id - 30]);
+      return;
+    }
     if (id >= 100) {
       int k = id - 100;
       if (e.mods.isPopupMenu()) {
@@ -310,6 +341,11 @@ struct Composer final : Component {
     }
   }
   void mouseUp(const MouseEvent &e) override {
+    if (previewing) {
+      previewing = false;
+      endPreview();
+      return;
+    }
     int i = start, j = over;
     start = over = -1;
     repaint();

@@ -417,7 +417,7 @@ Ptr render(AudioFormatReader &rd, Settings s, int index, String *note = nullptr,
   }
   return result;
 }
-bool writeLoop(File file, Ptr b) {
+bool writeLoop(File file, Ptr b, int bits = 24) {
   WavAudioFormat fmt;
   std::unique_ptr<OutputStream> os = file.createOutputStream();
   if (!os)
@@ -425,7 +425,7 @@ bool writeLoop(File file, Ptr b) {
   auto writer = fmt.createWriterFor(os, AudioFormatWriterOptions{}
                                             .withSampleRate(44100)
                                             .withNumChannels(2)
-                                            .withBitsPerSample(24));
+                                            .withBitsPerSample(bits));
   return writer &&
          writer->writeFromAudioSampleBuffer(*b, 0, b->getNumSamples());
 }
@@ -670,6 +670,8 @@ struct Chops {
       *this = tmp;
   }
 };
+#include "Studio.h"
+
 class Plugin : public AudioProcessor {
 public:
   Plugin()
@@ -1151,7 +1153,10 @@ public:
       busy = false;
     });
   }
+#include "Tools.inc"
   void resetBatch() {
+    cancelPreview();
+    queued = referenceTake = -1;
     phrases.reset();
     untuned = {};
     recycle();
@@ -1165,9 +1170,17 @@ public:
     return int(loops.size()) -
            int(std::count(dropped.begin(), dropped.end(), true));
   }
-  void selectLoop(int i, bool play) {
+  void selectLoop(int i, bool play, bool immediate = false) {
     if (i < 0 || i >= (int)loops.size() || dropped[i])
       return;
+    if (!immediate && rolling && follow && play && playing && i != selected &&
+        !dropped[selected]) {
+      queued = i;
+      return;
+    }
+    queued = -1;
+    ++previewToken;
+    patternPreview.reset();
     silence();
     listening = false;
     if (!playing || !play || loops.empty())
@@ -1206,6 +1219,7 @@ public:
       msg = "Queda una toma. Puedes rehacerla.";
       return;
     }
+    learn(loops[i], false);
     dropped[i] = true;
     if (selected == i)
       stepLoop(1);
@@ -1349,6 +1363,7 @@ public:
                                                               meta.getSize());
       ScopedLock g(lock);
       if (ok) {
+        learn(sample, true);
         stars[i] = true;
         onDisk[i] = file;
         archived[i] = sample;
@@ -1701,6 +1716,7 @@ public:
       return;
     listening = false;
     if (scan) {
+      zones.clear();
       song.reset();
       originalOn = false;
       detectedBpm = 0;
@@ -1726,7 +1742,10 @@ public:
     cursor = 0;
     cancel = false;
     msg = "Analizando...";
-    pool.addJob([this, s = next, scan, source = sourceID()]() mutable {
+    pool.addJob([this, s = next, scan, source = sourceID(),
+                 backup = historyOn && !scan]() mutable {
+      if (backup)
+        checkpoint();
       AudioFormatManager fm;
       fm.registerBasicFormats();
       std::unique_ptr<AudioFormatReader> reader(
@@ -1836,11 +1855,29 @@ public:
         busy = false;
         return;
       }
+      if (preferences && taste)
+        for (auto &f : profiles)
+          f.quality =
+              jlimit(0.f, 100.f,
+                     .82f * f.quality + 18 * lab::similarity(f, *taste) -
+                         (avoid ? 10 * lab::similarity(f, *avoid) : 0.f));
       auto order = rankTakes(profiles, s.picked, &history);
       if (s.picked && !order.empty()) {
         auto it = std::find(order.begin(), order.end(), 0);
         if (it != order.end())
           std::rotate(order.begin(), it, it + 1);
+      }
+      if (skipCopies) {
+        std::vector<int> unique;
+        for (int i : order) {
+          bool dup = false;
+          for (int j : unique)
+            if (lab::similarity(profiles[i], profiles[j]) > .995f)
+              dup = true;
+          if (!dup)
+            unique.push_back(i);
+        }
+        order = std::move(unique);
       }
       for (auto &m : mixState)
         m = {};
@@ -1858,7 +1895,8 @@ public:
       resetBatch();
       phrases = map;
       variation = 0;
-      for (int k = 0; k < newKeys.size(); k++) {
+      used.v[2] = int(order.size());
+      for (int k = 0; k < int(order.size()); k++) {
         keys[k] = newKeys[order[k]];
         installPlan(k, plans[order[k]], gains[order[k]]);
         mixState[k].quality = int(round(profiles[order[k]].quality));
@@ -1915,6 +1953,8 @@ public:
       ramp = rampSize;
       std::copy_n(last, 2, tail);
     }
+    bool mono = false;
+    int attack = 80, decay = 180;
     void smooth(Buf &buffer) {
       int n = buffer.getNumSamples();
       if (!n)
@@ -2020,6 +2060,8 @@ public:
               if (map.mode != 3)
                 hit(map.findNote(note), vel);
               else if (focus >= 0 && focus < map.count && !map.muted[focus]) {
+                if (mono && vel > 0)
+                  silence();
                 int slot = note % 12;
                 if (voices[slot].pos >= 0 && voices[slot].note != note) {
                   for (int i = 0; i < 12; i++)
@@ -2093,7 +2135,8 @@ public:
             v.pos = -1;
             continue;
           }
-          float env = jmin(1.f, float(v.pos / 80), float((len - v.pos) / 180));
+          float env =
+              jmin(1.f, float(v.pos / attack), float((len - v.pos) / decay));
           if (v.release)
             env *= v.release / 160.f;
           auto &e = m.settings[slice];
@@ -2153,17 +2196,44 @@ public:
     } meter{*this, b};
     if (JucePlugin_IsSynth)
       b.clear();
+    double ppq = -1, barStart = -1;
+    bool running = false;
     if (auto *ph = getPlayHead())
-      if (auto pos = ph->getPosition())
+      if (auto pos = ph->getPosition()) {
         if (auto bpm = pos->getBpm())
           if (*bpm >= 30 && *bpm <= 400)
             host.store(*bpm);
+        if (auto beat = pos->getPpqPosition()) {
+          ppq = *beat;
+          running = pos->getIsPlaying();
+          barStart = pos->getPpqPositionOfLastBarStart().orFallback(
+              std::floor(ppq / 4) * 4);
+        }
+      }
     juce::ScopedNoDenormals noDenormals;
     // Never wait on the editor. During contention the audio thread keeps
     // advancing the same immutable buffers, transport and MIDI voices.
     CriticalSection::ScopedTryLockType guard(lock);
     if (guard.isLocked()) {
-      auto next = loops.empty() ? Ptr{} : loops[selected];
+      rolling = running && ppq >= 0;
+      if (!follow || !rolling || !playing)
+        queued = -1;
+      if (follow && rolling && playing && !busy && !patternPreview &&
+          queued >= 0 && (barStart > lastPpq || ppq < lastPpq)) {
+        int index = queued;
+        queued = -1;
+        if (index < int(loops.size()) && !dropped[index]) {
+          selectLoop(index, true, true);
+          cursor = (ppq - barStart) * 44100 * 60 / jmax(30., host.load());
+        }
+      }
+      lastPpq = ppq;
+      auto next = loops.empty()    ? Ptr{}
+                  : patternPreview ? patternPreview
+                                   : loops[selected];
+      rt.mono = monoKeys;
+      rt.attack = attackMs * 44;
+      rt.decay = releaseMs * 44;
       bool changed =
           rt.clip != next || rt.demo != preview[vocal] || rt.song != song;
       bool seek = cursor != publishedCursor || songPos != publishedSong ||
@@ -3376,11 +3446,22 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     composer.setEnabled(
         !p.busy && (!full || (!p.loops.empty() && !p.dropped[p.selected])));
     composer.setBounds(full ? 25 : 467, 416, full ? 864 : 422, 222);
+    int current =
+        full && p.playing && !p.loops.empty()
+            ? int(p.cursor * a.count / p.loops[p.selected]->getNumSamples())
+            : -1;
+    if (current != composer.active) {
+      composer.active = current;
+      composer.repaint();
+    }
     composer.canUndo = full ? m.previousForm != -100 : previous != 0;
     composer.sync(n, a, full ? m.locks : p.cfg.locks, full, skin.lang.english);
   }
   void setupComposer() {
     addChildComponent(composer);
+    composer.preview = [this](BarSequence q) { p.previewPattern(q); };
+    composer.endPreview = [this] { p.cancelPreview(); };
+    composer.fx = [this](int j) { openTools(j); };
     composer.more = [this] { showPatterns(); };
     composer.edit = [this](BarSequence q, int locks) {
       ScopedLock l(p.lock);
@@ -3435,6 +3516,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     syncComposer();
   }
   void page(int tab) {
+    p.cancelPreview();
     tabNow = tab;
     syncBoxes();
     bankTab.setVisible(tab == 5 || tab == 4);
@@ -3595,7 +3677,12 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
       c->repaint();
     repaint();
   }
+#include "StudioMenu.inc"
   void setupIcons() {
+    setWantsKeyboardFocus(true);
+    addChildComponent(toolsBtn);
+    toolsBtn.setBounds(324, 96, 93, 34);
+    toolsBtn.onClick = [this] { openTools(); };
     addAndMakeVisible(gear);
     gear.setBounds(852, 24, 37, 38);
     gear.setTooltip("Idioma / Language");
@@ -4015,6 +4102,8 @@ private:
       buttons[j].setVisible(loaded);
     for (auto *b : {&star, &redo, &marked})
       b->setVisible(loaded);
+    toolsBtn.setVisible(!start);
+    toolsBtn.setEnabled(!p.busy);
     originalBtn.setVisible(!start);
     reset.setVisible(!start);
     metro.setVisible(loaded);
@@ -4521,6 +4610,7 @@ public:
   }
   ~Panel() override {
     stopTimer();
+    p.cancelPreview();
     setLookAndFeel(nullptr);
     ScopedLock l(p.lock);
     p.keyPress(mouseKey, 0);
@@ -4530,7 +4620,13 @@ public:
   bool isInterestedInFileDrag(const StringArray &f) override {
     return !p.busy && f.size() == 1;
   }
-  void filesDropped(const StringArray &f, int, int) override {
+  void filesDropped(const StringArray &f, int x, int y) override {
+    if (f.size() && tabNow == 6 && x >= 45 && x < 869 &&
+        ((y >= 502 && y < 538) || (y >= 216 && y < 292))) {
+      int block = (x - 45) * composer.q.count / 824;
+      p.studio(37, block, File(f[0]));
+      return;
+    }
     if (f.size())
       load(File(f[0]));
   }
@@ -4538,6 +4634,7 @@ public:
   static Rectangle<int> dragGroupArea() { return {561, 427, 308, 30}; }
   void mouseDown(const MouseEvent &e) override {
     ScopedLock l(p.lock);
+    grabKeyboardFocus();
     handle = 0;
     if (tabNow == 1 && !p.busy && p.loops.empty()) {
       if (p.cfg.path.isEmpty() &&
@@ -4727,6 +4824,26 @@ public:
     if (p.busy || p.duration <= 0)
       return;
     double q = (e.x - 45) / 574., gap = jmin(1., jmax(.001, 1. / p.duration));
+    if (e.mods.isShiftDown() && p.detectedBpm > 0) {
+      auto unit = 240. / (p.detectedBpm * p.duration);
+      double anchor = handle == 2 ? p.cfg.left : 0.;
+      q = anchor + round((q - anchor) / unit) * unit;
+    }
+    if (e.mods.isAltDown() && p.song && !p.song->empty()) {
+      auto &s = *p.song;
+      int n = int(s.size());
+      int target = int(jlimit(0., 1., q) * (n - 1)),
+          radius = jlimit(4, 8192, int(n * .12 / p.duration));
+      float best = -1;
+      for (int k = jmax(1, target - radius); k < jmin(n, target + radius);
+           k++) {
+        float attack = std::abs(int(s[k][0])) - std::abs(int(s[k - 1][0]));
+        if (attack > best) {
+          best = attack;
+          q = double(k) / n;
+        }
+      }
+    }
     if (handle == 1 || handle == 2)
       p.whole = false;
     if (handle == 1)
@@ -4788,6 +4905,8 @@ public:
   void paint(Graphics &g) override {
     struct Snapshot {
       Settings cfg, used;
+      StringArray chords;
+      std::vector<lab::Region> zones;
       String info, msg, keys[32];
       double duration, cursor, playhead;
       std::array<float, 412> overview;
@@ -4812,6 +4931,9 @@ public:
       frame.focus = jlimit(0, p.chops[p.selected].count - 1, p.focus);
       frame.quality = p.mixState[p.selected].quality;
       frame.used = p.used;
+      if (!p.loops.empty() && p.analysed.lock() == p.loops[p.selected])
+        frame.chords = p.chordNames;
+      frame.zones = p.zones;
       frame.sequence = p.sequence(p.selected);
       frame.info = p.info;
       frame.msg = p.msg;
@@ -4919,15 +5041,20 @@ public:
       txt(frame.cfg.path.isEmpty()
               ? String::fromUTF8("Arrastra una canción aquí")
               : File(frame.cfg.path).getFileName(),
-          45, 86, 378, 18, paper, true);
+          45, 86, 274, 18, paper, true);
       txt(frame.info.isEmpty()
               ? String::fromUTF8(
                     "WAV   •   MP3   •   FLAC   •   AIFF   •   OGG")
               : frame.info,
-          45, 109, 384, 15, mint);
+          45, 109, 274, 15, mint);
       g.setColour(Colour(0xff12121e));
       g.fillRoundedRectangle(44, 143, 578, 42, 5);
       if (frame.duration > 0) {
+        for (auto &z : frame.zones) {
+          g.setColour(mint.withAlpha(.65f));
+          g.fillRect(float(45 + 574 * z.a), 143.f, float(574 * (z.z - z.a)),
+                     3.f);
+        }
         float l = 45 + 574 * frame.cfg.left, r = 45 + 574 * frame.cfg.right;
         g.setColour(orange.withAlpha(.12f));
         g.fillRect(l, 144.f, r - l, 40.f);
@@ -4968,7 +5095,14 @@ public:
       txt((frame.listening       ? String("Prueba: ")
            : frame.loops.empty() ? String("Fuente: ")
                                  : String("Loop: ")) +
-              sourceNames[shown],
+              sourceNames[shown] +
+              (frame.loops.empty()
+                   ? String()
+                   : "    /    " +
+                         String(frame.loops[frame.selected]->getNumSamples() /
+                                    44100.,
+                                2) +
+                         " s"),
           628, 186, 243, 14, mint, true);
       {
         Graphics::ScopedSaveState saveState(g);
@@ -5024,10 +5158,12 @@ public:
                 g.setColour(current ? orange : zoneColour(tint));
                 g.drawVerticalLine(x, 144, 220);
                 g.setFont(skin.face(14, true));
-                g.drawText(String(i + 1) + "  /  " +
-                               (letter == 8
-                                    ? String::fromUTF8("—")
-                                    : String::charToString('A' + letter)),
+                g.drawText(i < frame.chords.size()
+                               ? frame.chords[i]
+                               : String(i + 1) + "  /  " +
+                                     (letter == 8
+                                          ? String::fromUTF8("—")
+                                          : String::charToString('A' + letter)),
                            x, 144, w, 18, Justification::centred, false);
               }
             }
@@ -5378,7 +5514,7 @@ public:
               "Pasa el ratón sobre cada ajuste para ver su función. "
               "   •    Doble clic para restablecer."),
           27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.6"), 714, 600, 181, 14,
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.7"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -6354,6 +6490,76 @@ int runLoopsTest() {
     if (copy.takeBars(0) != 16 || Plugin::audioHash(*copy.loops[0]) != h)
       return 187;
   }
+  {
+    auto original = p.loops[0];
+    auto hash = Plugin::audioHash(*original);
+    p.studio(9, 3);
+    while (p.busy)
+      Thread::sleep(5);
+    if (p.loops.size() != 2 || Plugin::audioHash(*original) != hash ||
+        Plugin::audioHash(*p.loops[1]) == hash)
+      return 188;
+    p.selectLoop(0, true);
+    p.studio(31);
+    while (p.busy)
+      Thread::sleep(5);
+    if (p.loops.size() != 3)
+      return 189;
+    for (int k = 0; k < original->getNumSamples() / 8; k++)
+      if (original->getSample(0, k) != p.loops[2]->getSample(0, k))
+        return 190;
+    if (!writeLoop(file.getSiblingFile("float-test.wav"), original, 32))
+      return 191;
+    if (lab::harmony(*original, 16, file.getSiblingFile("harm-test.mid"))
+            .isEmpty())
+      return 192;
+    std::cout << "Studio lock + edit + MIDI + float OK" << std::endl;
+  }
+  p.testStudio = file.getSiblingFile("studio-tests");
+  p.studio(70);
+  while (p.busy)
+    Thread::sleep(5);
+  if (p.chordNames.size() != 16)
+    return 193;
+  p.smartFind();
+  while (p.busy)
+    Thread::sleep(5);
+  if (p.zones.empty())
+    return 194;
+  p.studio(74);
+  while (p.busy)
+    Thread::sleep(5);
+  if (p.testStudio.getChildFile("History")
+          .findChildFiles(File::findFiles, false, "*.lmkbatch")
+          .isEmpty())
+    return 195;
+  snap("studio.png");
+  p.selectLoop(0, true);
+  auto initial = p.loops.size();
+  p.studio(37, 4, file.getSiblingFile("float-test.wav"));
+  while (p.busy)
+    Thread::sleep(5);
+  if (p.loops.size() != initial + 1)
+    return 196;
+  for (int id : {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
+                 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}) {
+    auto x = lab::part(*p.loops[0], 0, 44100);
+    lab::edit(*x, id, {});
+    if (x->getNumSamples() != 44100 ||
+        !std::isfinite(x->getMagnitude(0, 44100)) ||
+        x->getMagnitude(0, 44100) > 1.001)
+      return 197;
+  }
+  for (int id : {71, 72, 73, 75, 76, 77, 79, 33, 34, 35, 30}) {
+    p.studio(id);
+    while (p.busy)
+      Thread::sleep(5);
+  }
+  if (p.loops.size() != initial + 12 || !p.preferences)
+    return 198;
+  std::cout << "Fusion + 24 transformations + sections + MIDI + profile OK"
+            << std::endl;
+  std::cout << "Regions + history + chords OK" << std::endl;
   std::cout << "1-8 to 16 + state OK" << std::endl;
   std::cout << "3 to 4 batch + export OK" << std::endl;
   return 0;
