@@ -1,4 +1,9 @@
-LOOPS MAKER 3.8 | papielguapo
+LOOPS MAKER 3.9 | papielguapo
+
+Para empezar, abre Crear → Productor → Atlanta oscuro. Ajusta compases y loops.
+En Banco verás Hook, Enlace, 808 y Voz. Los dos últimos estiman el espacio que
+queda para el bajo y el artista. Si obtienes pocos loops, amplía el tramo o
+desactiva Filtro exigente. El perfil se guarda con el proyecto.
 
 En Patrones, Ctrl+Z y Ctrl+Y recorren hasta 32 cambios de orden por toma.
 Studio → Escucha permite ajustar todo el lote a otro tempo. La opción

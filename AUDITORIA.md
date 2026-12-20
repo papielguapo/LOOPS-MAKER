@@ -1,6 +1,13 @@
-# Pruebas de LOOPS MAKER 3.8.0
+# Pruebas de LOOPS MAKER 3.9.0
 
 Pruebas locales en Windows x64, compilación Release, con los procesadores y editores de instrumento y efecto en ejecutables independientes.
+
+### Modo Productor en 3.9
+
+- Comparamos seis tomas normales y seis de Atlanta oscuro por versión con ocho compases a 137,50 BPM, sin separación. En cada pareja de lotes cuatro entradas de Atlanta quedaron a más de un segundo de cualquier inicio normal. Otras dos coincidieron con menos de un milisegundo de diferencia.
+- La puntuación media interna para Atlanta pasó de 58,33 a 60,65 en efecto y a 61,21 en instrumento. La métrica participa en la selección y no mide la preferencia del oyente.
+- Comprobamos la restauración del perfil e indicadores, la detección de silencio, la respuesta a tonos de 65 y 880 Hz y resultados finitos en los cuatro perfiles.
+- Pedalboard cargó los dos VST3. Se probó el paso de audio en efecto y la reproducción de las notas MIDI 60, 64, 67 y 71 al recuperar estados anteriores y actuales.
 
 ### Regresiones cubiertas en 3.8
 

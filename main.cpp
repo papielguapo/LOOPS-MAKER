@@ -43,7 +43,10 @@ FourBars patternFor(int id) {
     std::next_permutation(f.order.begin(), end);
   return f;
 }
+#include "Producer.h"
+
 struct Settings {
+  int producer = 0;
   int pattern = 1;
   int64 layout = 0;
   int locks = 0;
@@ -336,6 +339,10 @@ Ptr render(AudioFormatReader &rd, Settings s, int index, String *note = nullptr,
       int m = jmin(size - 2, int(pos));
       phrase.setSample(c, j, x[m] + float(pos - m) * (x[m + 1] - x[m]));
     }
+  }
+  if (plan && !music) {
+    plan->motif.start = start + offset;
+    plan->motif.span = required;
   }
   clean(phrase, v[4] * .01f);
   int manualShift = s.target ? 0 : v[3];
@@ -944,7 +951,7 @@ public:
     Ptr dry, wet;
     Rack rack{};
     bool bypass = false;
-    int quality = 0;
+    int quality = 0, producerData = 0;
     Phrasing phrasing;
     Ptr original;
     int64 form = -1, previousForm = -100;
@@ -980,7 +987,9 @@ public:
     m.previousForm = -100;
     m.past.clear();
     m.future.clear();
-    m.phrasing.raw.reset();m.phrasing.three.reset();m.phrasing.layout=0;
+    m.phrasing.raw.reset();
+    m.phrasing.three.reset();
+    m.phrasing.layout = 0;
     untuned[i] = {};
     if (bars == 16)
       for (int k = 0; k < 16; k += 2)
@@ -1874,8 +1883,12 @@ public:
         ScopedLock l(lock);
         msg = "Buscando frases y acordes...";
       }
+      map->producer = s.producer;
       if (!map->build(*reader, s.left, s.right, cancel))
         map.reset();
+      int requested = s.v[2];
+      if (s.producer)
+        s.v[2] = jmin(32, requested + jmin(6, (requested + 1) / 2));
       std::vector<Motif> history;
       std::array<Phrasing, 32> plans{};
       std::array<float, 32> gains{};
@@ -1891,6 +1904,9 @@ public:
           if (map)
             pr.quality = jlimit(
                 0.f, 100.f, pr.quality * .75f + 25.f * plans[i].motif.merit);
+          if (s.producer)
+            pr.quality =
+                .55f * pr.quality + .45f * productionScore(pr, s.producer);
           profiles.push_back(pr);
           gains[i] = auditionGain(*b);
         }
@@ -1921,6 +1937,35 @@ public:
         auto it = std::find(order.begin(), order.end(), 0);
         if (it != order.end())
           std::rotate(order.begin(), it, it + 1);
+      }
+      if (s.producer) {
+        std::vector<int> accepted;
+        for (int idx : order) {
+          const auto &pr = profiles[idx];
+          if (pr.silent)
+            continue;
+          bool manual = s.picked && idx == 0;
+          if (!manual && (s.producer & Producer::strict) && pr.weak)
+            continue;
+          bool duplicate = false;
+          for (int prior : accepted)
+            if (lab::similarity(pr, profiles[prior]) > .985f ||
+                (history[idx].start >= 0 &&
+                 history[idx].start == history[prior].start))
+              duplicate = true;
+          if (!duplicate)
+            accepted.push_back(idx);
+          if (int(accepted.size()) >= requested)
+            break;
+        }
+        if (accepted.empty()) {
+          msg = String::fromUTF8(
+              "Sin frases aptas. Amplía el tramo o relaja el filtro.");
+          busy = false;
+          return;
+        }
+        order = std::move(accepted);
+        s.v[2] = requested;
       }
       if (skipCopies) {
         std::vector<int> unique;
@@ -1955,11 +2000,15 @@ public:
         keys[k] = newKeys[order[k]];
         installPlan(k, plans[order[k]], gains[order[k]]);
         mixState[k].quality = int(round(profiles[order[k]].quality));
+        mixState[k].producerData =
+            s.producer ? reportCode(profiles[order[k]]) : 0;
         sources[k] = source;
         chops[k].grid(loops[k]->getNumSamples());
         undo[k] = false;
       }
-      msg = loops.size() == 1
+      msg = s.producer ? String(int(loops.size())) + " / " + String(requested) +
+                             " loops"
+            : loops.size() == 1
                 ? "1 loop disponible"
                 : String((int)loops.size()) + " loops disponibles";
       busy = false;
@@ -2384,6 +2433,7 @@ public:
     int locks = 0, shift = 0, mode = 0, nativeBars = 0;
     Ptr original, plain;
     String base;
+    int producerData = 0;
   };
   static uint64 audioHash(const Buf &a) {
     uint64 h = 1469598103934665603ULL;
@@ -2407,6 +2457,7 @@ public:
                          mixState[i].quality, stars[i], dropped[i]});
         auto &t = saved.back();
         auto &m = mixState[i];
+        t.producerData = m.producerData;
         t.locks = m.locks;
         t.nativeBars = m.nativeBars;
         if ((m.form >= 0 && m.original) || untuned[i].audio) {
@@ -2432,7 +2483,9 @@ public:
       o.writeDouble(cfg.left);
       o.writeDouble(cfg.right);
       o.writeInt(cfg.stretch);
-      o.writeInt(-380);
+      o.writeInt(-390);
+      o.writeInt(cfg.producer);
+      o.writeInt(used.producer);
       o.writeInt(projectKey);
       o.writeDouble(manualTempo);
       o.writeInt(sourceID());
@@ -2453,6 +2506,7 @@ public:
       out.writeString(t.key);
       out.writeInt(t.source);
       out.writeInt(t.quality);
+      out.writeInt(t.producerData);
       out.writeBool(t.star);
       out.writeBool(t.removed);
       t.cuts.write(out);
@@ -2480,7 +2534,8 @@ public:
     }
     out.writeInt(0x4c4d3335);
   }
-  bool readBatch(MemoryInputStream &in, bool modern, bool extended) {
+  bool readBatch(MemoryInputStream &in, bool modern, bool extended,
+                 int producerUsed) {
     if (in.getNumBytesRemaining() < 28)
       return false;
     int count = in.readInt(), index = in.readInt(), slice = in.readInt();
@@ -2499,6 +2554,8 @@ public:
       t.key = in.readString();
       t.source = in.readInt();
       t.quality = in.readInt();
+      if (producerUsed >= 0)
+        t.producerData = jlimit(0, 104060401, in.readInt());
       t.star = in.readBool();
       t.removed = in.readBool();
       if (t.source < 0 || t.source > 3 || (i == index && t.removed))
@@ -2569,6 +2626,7 @@ public:
     used.pattern = 0;
     used.layout = used.locks = 0;
     used.tempo = tempo;
+    used.producer = jmax(0, producerUsed);
     used.v[1] = bars;
     used.v[2] = count;
     for (int i = 0; i < count; i++) {
@@ -2583,6 +2641,7 @@ public:
       auto &m = mixState[i];
       m.gain = auditionGain(*t.audio);
       m.quality = t.quality;
+      m.producerData = t.producerData;
       m.form = t.form;
       m.nativeBars = t.nativeBars;
       m.locks = t.locks;
@@ -2630,13 +2689,20 @@ public:
     projectKey = 0;
     cfg.pattern = 0;
     bool modern = false, extended = false;
+    int producerUsed = -1;
+    cfg.producer = 0;
     cfg.layout = cfg.locks = 0;
     detectedBpm = 0;
     if (in.getNumBytesRemaining() >= 24) {
       auto pos = in.getPosition();
       auto marker = in.readInt();
       if (marker == -210 || marker == -310 || marker == -330 ||
-          marker == -350 || marker == -360 || marker == -380) {
+          marker == -350 || marker == -360 || marker == -380 ||
+          marker == -390) {
+        if (marker == -390) {
+          cfg.producer = Producer::valid(in.readInt());
+          producerUsed = Producer::valid(in.readInt());
+        }
         projectKey = jlimit(0, 24, in.readInt());
         if (marker == -210)
           projectKey = 0;
@@ -2647,7 +2713,7 @@ public:
         ai = src > 0;
         vocal = jlimit(0, 2, src - 1);
         sources[0] = jlimit(0, 3, in.readInt());
-        extended = marker == -380;
+        extended = marker == -380 || marker == -390;
         modern = marker == -360 || extended;
         batch = marker == -350 || modern;
         if (marker == -330 || batch)
@@ -2661,7 +2727,7 @@ public:
       } else
         in.setPosition(pos);
     }
-    if (batch && !readBatch(in, modern, extended)) {
+    if (batch && !readBatch(in, modern, extended, producerUsed)) {
       cfg = old;
       projectKey = keyBefore;
       sources[0] = sourceBefore;
@@ -2909,6 +2975,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     XmlElement xml("LOOPSPRESET");
     for (int i = 0; i < 8; i++)
       xml.setAttribute("v" + String(i), p.cfg.v[i]);
+    xml.setAttribute("producer", p.cfg.producer);
     xml.setAttribute("pattern", p.cfg.pattern);
     xml.setAttribute("layout", String(p.cfg.layout));
     xml.setAttribute("locks", p.cfg.locks);
@@ -2939,6 +3006,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     sync.setToggleState(xml->getBoolAttribute("sync"), sendNotificationSync);
     {
       ScopedLock l(p.lock);
+      p.cfg.producer = Producer::valid(xml->getIntAttribute("producer"));
       p.cfg.pattern = jlimit(0, 54, xml->getIntAttribute("pattern", 0));
       p.cfg.layout = xml->getStringAttribute("layout").getLargeIntValue();
       p.cfg.locks = xml->getIntAttribute("locks");
@@ -3637,6 +3705,7 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     visible3();
     knobs[3].setVisible(tab == 1 && !p.projectKey);
     syncShape();
+    syncProducer();
     presets.setVisible(tab < 2);
     presets.setBounds(easy ? 487 : 44, easy ? 462 : 658, easy ? 381 : 210, 35);
     repaint();
@@ -3782,6 +3851,86 @@ class Panel : public Component, public FileDragAndDropTarget, private Timer {
     language(langFile().loadFileAsString().trim() == "en", false);
   }
 
+  TextButton producerBtn;
+  void syncProducer() {
+    int mode = p.cfg.producer;
+    bool en = skin.lang.english;
+    producerBtn.setVisible(tabNow == 1);
+    producerBtn.setEnabled(!p.busy);
+    String label = mode
+                       ? (en ? "Producer  /  " : "Productor  /  ") +
+                             Producer::name(mode, en)
+                       : Producer::name(0, en) + (en ? "  /  Off" : "  /  Off");
+    if (label != producerBtn.getButtonText()) {
+      producerBtn.setButtonText(label);
+      producerBtn.setColour(TextButton::buttonColourId,
+                            mode ? skin.hot : Colour(0xff39394d));
+      producerBtn.setColour(TextButton::textColourOffId,
+                            mode ? skin.ink : skin.paper);
+      producerBtn.setTooltip(
+          en ? "Rank phrases by musical style and space in the mix."
+             : "Elige el estilo y el espacio para voz y 808.");
+    }
+  }
+  void producerMenu() {
+    PopupMenu menu;
+    bool en = skin.lang.english;
+    int mode = p.cfg.producer;
+    auto tr = [&](const char *es, const char *english) {
+      return String::fromUTF8(en ? english : es);
+    };
+    menu.addSectionHeader(
+        tr("Productor · Selección musical", "Producer · Musical selection"));
+    menu.addItem(10, tr("Desactivado", "Off"), true, !mode);
+    for (int k = 1; k <= 4; k++) {
+      StringArray hints =
+          en ? StringArray{"Minor colours and hooks", "Connected phrases",
+                           "Sustained sounds", "Rhythmic contrasts"}
+             : StringArray{"Tonos menores y motivos", "Frases enlazadas",
+                           "Sonidos sostenidos",
+                           String::fromUTF8("Contraste rítmico")};
+      menu.addItem(
+          k, Producer::name(k, en) + String::fromUTF8("   ·   ") + hints[k - 1],
+          true, (mode & 7) == k);
+    }
+    menu.addSeparator();
+    menu.addSectionHeader(
+        tr("Prioridades del próximo lote", "Priorities for the next batch"));
+    menu.addItem(Producer::bass,
+                 tr("Dejar espacio al 808", "Leave room for 808"), mode != 0,
+                 (mode & Producer::bass) != 0);
+    menu.addItem(Producer::voice,
+                 tr("Dejar espacio a la voz", "Leave room for vocals"),
+                 mode != 0, (mode & Producer::voice) != 0);
+    menu.addItem(Producer::hook, tr("Priorizar el hook", "Prefer hooks"),
+                 mode != 0, (mode & Producer::hook) != 0);
+    menu.addItem(Producer::strict,
+                 tr("Filtro exigente · Puede dar menos loops",
+                    "Strict filter · May return fewer loops"),
+                 mode != 0, (mode & Producer::strict) != 0);
+    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&producerBtn),
+                       [s = SafePointer<Panel>(this)](int id) {
+                         if (!s || !id)
+                           return;
+                         auto &p = s->p;
+                         ScopedLock guard(p.lock);
+                         if (p.busy)
+                           return;
+                         int &v = p.cfg.producer;
+                         if (id == 10)
+                           v = 0;
+                         else if (id <= 4)
+                           v = id | (v ? v & ~7
+                                       : Producer::bass | Producer::voice |
+                                             Producer::hook | Producer::strict);
+                         else if (v)
+                           v ^= id;
+                         p.msg =
+                             s->skin.lang.english ? "Next batch" : "Nuevo lote";
+                         s->syncProducer();
+                         s->repaint();
+                       });
+  }
   ComboBox presets;
   TooltipWindow tips{this, 450};
 
@@ -4177,6 +4326,7 @@ private:
       buttons[j].setVisible(loaded);
     for (auto *b : {&star, &redo, &marked})
       b->setVisible(loaded);
+    syncProducer();
     toolsBtn.setVisible(!start);
     toolsBtn.setEnabled(!p.busy);
     originalBtn.setVisible(!start);
@@ -4442,6 +4592,9 @@ public:
         "A, B y C son los tres compases de origen. ×2 alarga uno. Una letra "
         "doble lo repite. Pulsa Sacar loops para aplicar."));
     rhythm.onClick = [this] { showPatterns(); };
+    addChildComponent(producerBtn);
+    producerBtn.setBounds(264, 658, 211, 35);
+    producerBtn.onClick = [this] { producerMenu(); };
     addAndMakeVisible(presets);
     presets.setBounds(44, 658, 210, 35);
     presets.addItemList({"Atlanta oscuro", String::fromUTF8("Melodía limpia"),
@@ -4950,6 +5103,13 @@ public:
       rack[j].setValue(vals[j], dontSendNotification);
   }
   void showBank() { page(4); }
+  void demoProducer() {
+    page(1);
+    knobs[2].setValue(p.cfg.v[2], dontSendNotification);
+    for (int k = 3; k <= 7; k++)
+      knobs[k].setValue(p.cfg.v[k], dontSendNotification);
+    presets.setSelectedId(2, dontSendNotification);
+  }
   void showLot() { page(5); }
   bool transportFits() {
     for (auto *b : {&buttons[2], &buttons[4], &buttons[5]})
@@ -4987,7 +5147,7 @@ public:
       std::array<float, 412> overview;
       std::vector<Ptr> loops;
       bool listening, busy, playing;
-      int focus, quality;
+      int focus, quality, producerData = 0;
       std::array<bool, 32> stars{}, dropped{};
       int scores[32]{};
       int selected, source, sources[32]{}, patternCode = 0, lastMidi = -1;
@@ -5005,6 +5165,7 @@ public:
         frame.scores[i] = p.mixState[i].quality;
       frame.focus = jlimit(0, p.chops[p.selected].count - 1, p.focus);
       frame.quality = p.mixState[p.selected].quality;
+      frame.producerData = p.mixState[p.selected].producerData;
       frame.used = p.used;
       if (!p.loops.empty() && p.analysed.lock() == p.loops[p.selected])
         frame.chords = p.chordNames;
@@ -5153,15 +5314,27 @@ public:
             14, muted);
       g.setColour(muted);
       txt("LOOP", 45, 186, 100, 13, mint, true);
-      txt(frame.listening ? String::fromUTF8("Escuchando la melodía separada")
-          : frame.loops.empty()
-              ? "Clic para escuchar. Arrastra los extremos verdes."
-          : studio
-              ? String::fromUTF8("Arrastra un corte o una tecla al DAW · Mueve "
-                                 "las marcas para editar")
-              : String::fromUTF8(
-                    "Clic para escuchar · Arrastra la onda al DAW"),
-          110, 186, 455, 14, muted);
+      if (tabNow == 5 && !frame.listening && frame.producerData &&
+          frame.used.producer) {
+        int code = frame.producerData - 1;
+        String line = Producer::name(frame.used.producer, skin.lang.english);
+        for (auto t :
+             {String("Hook"), String(skin.lang.english ? "Flow" : "Enlace"),
+              String("808"), String(skin.lang.english ? "Voice" : "Voz")}) {
+          line += "   /   " + t + " " + String(code % 101);
+          code /= 101;
+        }
+        txt(line, 105, 186, 515, 14, mint, true);
+      } else
+        txt(frame.listening ? String::fromUTF8("Escuchando la melodía separada")
+            : frame.loops.empty()
+                ? "Clic para escuchar. Arrastra los extremos verdes."
+            : studio ? String::fromUTF8(
+                           "Arrastra un corte o una tecla al DAW · Mueve "
+                           "las marcas para editar")
+                     : String::fromUTF8(
+                           "Clic para escuchar · Arrastra la onda al DAW"),
+            110, 186, 455, 14, muted);
       StringArray sourceNames{"Original", String::fromUTF8("Melodía sola"),
                               String::fromUTF8("Con voz"), "Solo voz"};
       int shown = frame.loops.empty() || frame.listening
@@ -5567,13 +5740,13 @@ public:
         tabNow == 6   ? 44
         : tabNow >= 4 ? 204
         : tabNow != 1 ? 44
-                      : 268,
+                      : 486,
         545,
         tabNow == 6   ? 490
         : tabNow >= 4 ? 335
         : tabNow != 1 ? 490
-                      : 277,
-        16, muted);
+                      : 148,
+        tabNow == 1 ? 13 : 16, muted);
     g.setColour(Colour(0xff32353a));
     g.drawHorizontalLine(592, 25, 889);
     if (tabNow == 6)
@@ -5589,7 +5762,7 @@ public:
               "Pasa el ratón sobre cada ajuste para ver su función. "
               "   •    Doble clic para restablecer."),
           27, 600, 651, 14, muted);
-    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.8"), 714, 600, 181, 14,
+    txt(String::fromUTF8("WAV   /   24 BIT    •    v3.9"), 714, 600, 181, 14,
         mint, true);
   }
 };
@@ -6745,5 +6918,108 @@ int runLoopsTest() {
   std::cout << "Regions + history + chords OK" << std::endl;
   std::cout << "1-8 to 16 + state OK" << std::endl;
   std::cout << "3 to 4 batch + export OK" << std::endl;
+  // Compare identical audio, tempo, selection and transformations. Only the
+  // producer flag differs.
+  {
+    p.ai = false;
+    p.projectKey = 0;
+    p.cfg.path = file.getFullPathName();
+    p.cfg.left = 0;
+    p.cfg.right = 1;
+    p.cfg.stretch = 100;
+    panel.demoBars(8);
+    p.cfg.pattern = p.cfg.locks = 0;
+    p.cfg.layout = 0;
+    p.cfg.v[2] = 6;
+    p.cfg.v[3] = p.cfg.v[4] = p.cfg.v[5] = p.cfg.v[6] = 0;
+    p.cfg.v[7] = 1;
+    p.cfg.producer = 0;
+    p.generate();
+    while (p.busy)
+      Thread::sleep(10);
+    if (p.loops.size() != 6)
+      return 221;
+    std::vector<int64> positions;
+    auto measure = [&](bool before) {
+      float sum = 0;
+      for (int i = 0; i < int(p.loops.size()); i++) {
+        auto pr = describe(*p.loops[i]);
+        sum += productionScore(pr, 121);
+        if (before)
+          positions.push_back(p.mixState[i].phrasing.motif.start);
+      }
+      std::cout << (before ? "Default" : "Atlanta") << " takes "
+                << p.loops.size() << " mean profile fit "
+                << sum / p.loops.size() << std::endl;
+    };
+    measure(true);
+    if (!writeLoop(file.getSiblingFile("standard.wav"), p.loops[0]))
+      return 222;
+    p.cfg.producer = 121;
+    p.generate();
+    while (p.busy)
+      Thread::sleep(10);
+    if (!p.loops.size() || p.loops.size() > 6 || p.used.producer != 121)
+      return 223;
+    int novel = 0;
+    for (int i = 0; i < int(p.loops.size()); i++) {
+      if (!p.mixState[i].producerData)
+        return 224;
+      auto pos = p.mixState[i].phrasing.motif.start;
+      if (std::find(positions.begin(), positions.end(), pos) == positions.end())
+        novel++;
+    }
+    std::cout << "Map " << bool(p.phrases) << " starts ";
+    for (auto x : positions)
+      std::cout << x << " ";
+    for (int k = 0; k < int(p.loops.size()); ++k)
+      std::cout << "new " << p.mixState[k].phrasing.motif.start << " ";
+    std::cout << std::endl;
+    if (!novel)
+      return 225;
+    measure(false);
+    std::cout << "Different starts " << novel << std::endl;
+    if (!writeLoop(file.getSiblingFile("atlanta.wav"), p.loops[0]))
+      return 226;
+    panel.demoProducer();
+    snap("productor.png");
+    panel.showLot();
+    snap("seleccion.png");
+    MemoryBlock data;
+    p.getStateInformation(data);
+    Plugin restored;
+    restored.setStateInformation(data.getData(), int(data.getSize()));
+    if (restored.cfg.producer != 121 || restored.used.producer != 121 ||
+        restored.mixState[0].producerData != p.mixState[0].producerData)
+      return 227;
+    Buf silence(2, 44100);
+    silence.clear();
+    if (!describe(silence).silent)
+      return 228;
+    Buf low(2, 44100), high(2, 44100);
+    for (int j = 0; j < 44100; j++)
+      for (int c = 0; c < 2; c++) {
+        low.setSample(
+            c, j,
+            .4f * std::sin(j * 2. * MathConstants<double>::pi * 65 / 44100));
+        high.setSample(
+            c, j,
+            .4f * std::sin(j * 2. * MathConstants<double>::pi * 880 / 44100));
+      }
+    if (describe(low).report.low + .5f > describe(high).report.low)
+      return 229;
+    if (!p.phrases)
+      return 231;
+    auto &map = *p.phrases;
+    for (int style = 1; style <= 4; style++) {
+      auto a = map.evaluate(0, 44100);
+      if (!std::isfinite(a.merit) ||
+          !std::isfinite(productionScore(describe(*p.loops[0]), style | 120)))
+        return 230;
+    }
+    std::cout << "Producer ranking + state + 808 separation metric OK"
+              << std::endl;
+  }
+
   return 0;
 }

@@ -97,6 +97,7 @@ void smartFind() {
     std::unique_ptr<AudioFormatReader> rd(
         fm.createReaderFor(File(s.path).createInputStream()));
     MusicMap m;
+    m.producer = s.producer;
     std::vector<lab::Region> results;
     if (rd && m.build(*rd, s.left, s.right, cancel) && !cancel)
       results = lab::find(m, rd->lengthInSamples, s.left, s.right,

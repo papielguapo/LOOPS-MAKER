@@ -1,6 +1,6 @@
 # LOOPS MAKER
 
-**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.8.0**
+**papielguapo · Instrumento y efecto VST3 · Windows x64 · 3.9.0**
 
 Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo las mejores al Playlist. El audio se procesa en tu equipo. Puedes generar hasta 32 loops de 1 a 8 compases de origen y hasta 16 de salida sin añadir batería ni 808.
 
@@ -9,6 +9,29 @@ Arrastra una canción, escucha variaciones al tempo del proyecto y llévate solo
 ![Crear con el selector de tonalidad de salida](docs/loops.png)
 
 [Guía de instalación y envío de samples](LEEME.txt)
+
+## Modo Productor
+
+En **Crear**, pulsa **Productor** junto al preset. Elige un perfil y genera el lote. Para una base de Atlanta prueba **Atlanta oscuro**, **8 compases**, **20 loops**, **Sync** y **Melodía** si tienes la separación local instalada. Para conservar la interpretación original usa el preset **Melodía limpia** y deja los semitonos a cero.
+
+![Selector de Productor en Crear](docs/productor.png)
+
+El **preset** aplica transformaciones al audio. **Productor** decide qué frases buscar y cómo ordenar el lote. Puedes usar los dos de forma independiente. La primera vez que eliges un perfil se activan cuatro prioridades. Vuelve a pulsar Productor para ajustarlas. El modo empieza desactivado y se guarda en el proyecto y en los presets personales.
+
+| Perfil | Qué favorece |
+| --- | --- |
+| Atlanta oscuro | Menor brillo, indicios de acordes menores y motivos reconocibles |
+| Soul emotivo | Conexiones entre acordes y cambios moderados de intensidad |
+| Ambiental | Sonidos sostenidos y continuidad entre el cierre y el inicio |
+| Bounce | Contraste rítmico y patrones recurrentes |
+
+**Banco** muestra cuatro estimaciones de 0 a 100 para cada toma generada. Hook compara la repetición de notas y acentos entre las dos mitades. Enlace valora la armonía y el cierre. 808 estima el espacio libre en graves. Voz estima el espacio libre en medios y las pausas. Un número alto en Voz indica más espacio para el artista. Para retirar voces usa la separación de pistas. Los indicadores describen la selección inicial.
+
+![Indicadores de selección en Banco](docs/seleccion.png)
+
+El motor analiza distintas entradas, procesa hasta seis candidatas adicionales sin superar 32 y descarta silencios y duplicados. El **filtro exigente** también descarta fragmentos con poca continuidad, actividad insuficiente o cierres débiles. Puede devolver menos loops de los solicitados. Si has marcado un inicio a mano, la primera toma respeta esa posición salvo que sea prácticamente silencio. Si ninguna toma pasa el filtro se conserva el lote anterior. Prueba a ampliar el tramo.
+
+Los perfiles usan análisis musical y espectral local. El carácter emocional y el potencial de un hook son aproximaciones. El modo no añade batería ni 808.
 
 ## Novedades de 3.8
 

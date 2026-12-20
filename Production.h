@@ -2,6 +2,8 @@
 struct Profile {
   std::array<float, 28> fingerprint{};
   float quality = 0;
+  Producer::Report report;
+  bool silent = false, weak = false;
 };
 Profile describe(const Buf &audio) {
   Profile p;
@@ -10,6 +12,8 @@ Profile describe(const Buf &audio) {
   std::array<float, 4096> x{};
   float harmony[8][12]{}, previousPower = 0, transients = 0;
   float tone = 0, rough = 0, mean = 0, peak = 0, edge[2]{}, energy[16]{};
+  float bottom = 0, centre = 0, brightness = 0;
+  int audible = 0;
   int span = audio.getNumSamples() - n;
   if (span <= 0)
     return p;
@@ -42,6 +46,23 @@ Profile describe(const Buf &audio) {
         harmony[f / 8][note % 12] += x[i];
         peaks += q;
       }
+    }
+    float power = 1.e-12f, sub = 0, mid = 0, top = 0;
+    for (int k = 2; k < 460; k++) {
+      float e = x[k] * x[k];
+      power += e;
+      if (k <= 6)
+        sub += e;
+      if (k >= 14 && k < 163)
+        mid += e;
+      if (k >= 84)
+        top += e;
+    }
+    if (level > .0001f) {
+      bottom += sub / power;
+      centre += mid / power;
+      brightness += top / power;
+      audible++;
     }
     if (f > 0)
       transients += jmax(0.f, (sum - previousPower) / (sum + previousPower));
@@ -91,7 +112,48 @@ Profile describe(const Buf &audio) {
                 .12f * movement +
                 .11f * jmax(0.f, 1 - rough / 20 - transients / 36);
   p.quality = mean < .0064f ? 0 : 100 * jlimit(0.f, 1.f, score);
+  auto &r = p.report;
+  float repeated = 0, pulse = 0;
+  for (int k = 0; k < 4; k++) {
+    Chroma first{}, second{};
+    for (int j = 0; j < 12; j++) {
+      first[j] = harmony[k][j];
+      second[j] = harmony[k + 4][j];
+    }
+    repeated += likeness(first, second) * .25f;
+  }
+  for (int j = 0; j < 8; j++)
+    pulse += .125f * (1 - std::abs(energy[j] - energy[j + 8]) /
+                              (energy[j] + energy[j + 8] + .00001f));
+  float variation = Producer::unit(transients / 16);
+  r.hook = (.72f * repeated + .28f * pulse) *
+           (.3f + .7f * Producer::unit(change * .65f + variation));
+  r.flow = Producer::unit(.42f * coherence / 8 + .34f * seam + .24f * movement);
+  r.low = 1 - Producer::unit(sqrtf(bottom / jmax(1, audible)) * 1.25f);
+  r.vocal = 1 - Producer::unit(.68f * centre / jmax(1, audible) +
+                               .32f * continuity / 16);
+  r.fit = 1 - Producer::unit(brightness / jmax(1, audible) * 3);
+  p.silent = audible < 4 || mean < .0064f;
+  p.weak = p.silent || continuity < 2.8f || audible < 20 ||
+           (edgeFit < .12f && seam < .18f) || p.quality < 36;
   return p;
+}
+float productionScore(const Profile &p, int mode) {
+  auto r = p.report;
+  Chroma notes{};
+  std::copy_n(p.fingerprint.begin(), 12, notes.begin());
+  float motion = 0;
+  for (int k = 13; k < 28; k++)
+    motion += std::abs(p.fingerprint[k] - p.fingerprint[k - 1]);
+  r.fit = Producer::fit(mode, r.fit, Producer::minorColour(notes),
+                        Producer::unit(motion / 2.5f), r.hook, r.flow);
+  return p.silent ? 0 : 100 * Producer::score(mode, r);
+}
+int reportCode(const Profile &p) {
+  auto pct = [](float v) { return int(round(100 * Producer::unit(v))); };
+  return 1 + pct(p.report.hook) +
+         101 * (pct(p.report.flow) +
+                101 * (pct(p.report.low) + 101 * pct(p.report.vocal)));
 }
 std::vector<int> rankTakes(const std::vector<Profile> &all, bool pin = false,
                            const std::vector<Motif> *spans = nullptr) {

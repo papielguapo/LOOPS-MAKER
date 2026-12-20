@@ -28,7 +28,8 @@ float resolve(const Chroma &tail, const Chroma &head) {
   return jmax(shared, .87f * likeness(fifth, head),
               .78f * likeness(fourth, head));
 }
-Chroma localNotes(const Buf &audio, int start, double rate, dsp::FFT &fft) {
+Chroma localNotes(const Buf &audio, int start, double rate, dsp::FFT &fft,
+                  Producer::Band *band = nullptr) {
   constexpr int n = 4096;
   std::array<float, n * 2> x{};
   Chroma notes{};
@@ -43,6 +44,25 @@ Chroma localNotes(const Buf &audio, int start, double rate, dsp::FFT &fft) {
   for (int j = 0; j < count; j++)
     x[j] = y[j] * (.5f - .5f * std::cos(float(j) * 6.283185307f / count));
   fft.performFrequencyOnlyForwardTransform(x.data(), true);
+  if (band) {
+    float sum = 1.e-12f;
+    for (int k = 1; k < n / 2; k++) {
+      double f = k * rate / n;
+      if (f < 28 || f > 10000)
+        continue;
+      float e = x[k] * x[k];
+      sum += e;
+      if (f < 135)
+        band->sub += e;
+      if (f >= 300 && f <= 3500)
+        band->mid += e;
+      if (f > 1800)
+        band->bright += e;
+    }
+    band->sub /= sum;
+    band->mid /= sum;
+    band->bright /= sum;
+  }
   for (int j = 2; j < n / 2 - 1; j++) {
     double hz = j * rate / n;
     if (hz > 2100)
@@ -124,6 +144,8 @@ void edgeFade(Buf &b, int width) {
   }
 }
 struct MusicMap {
+  int producer = 0;
+  std::vector<Producer::Band> bands;
   int hop = 1;
   int64 origin = 0;
   std::vector<float> envelope;
@@ -144,16 +166,28 @@ struct MusicMap {
     dsp::FFT fft(12);
     for (int64 j = 0; j < total && !cancel; j += hop * 50) {
       int n = int(jmin<int64>(chunk.getNumSamples(), total - j));
-      if (!rd.read(&chunk, 0, n, origin + j, true, true))
+      if (n < chunk.getNumSamples())
+        chunk.clear();
+      if (!rd.read(&chunk, 0, n, origin + j, true, true)) {
+        // Compressed streams can report a padded final frame.
+        if (j > 0 && total - j <= chunk.getNumSamples() + hop * 50)
+          break;
         return false;
+      }
       for (int k = 0; k < 50 && k * hop < n; k++) {
         int start = k * hop, count = jmin(hop, n - start);
         float amp = jmax(chunk.getRMSLevel(0, start, count),
                          chunk.getRMSLevel(1, start, count));
         peak = jmax(peak, amp);
         envelope.push_back(amp);
-        if (k % 10 == 0)
-          chords.push_back(localNotes(chunk, start, rd.sampleRate, fft));
+        if (k % 10 == 0) {
+          Producer::Band *band = nullptr;
+          if (producer) {
+            bands.emplace_back();
+            band = &bands.back();
+          }
+          chords.push_back(localNotes(chunk, start, rd.sampleRate, fft, band));
+        }
       }
     }
     for (int i = 0; i < int(chords.size()); i++) {
@@ -236,6 +270,41 @@ struct MusicMap {
          .10f * movement + .12f * startBeat - .16f * cut + .09f * resolution +
          .05f * stability - .09f * split) *
         jmin(1.f, mean / (scale * 64));
+    if (producer && !bands.empty()) {
+      Producer::Report report;
+      float repeat = 0, change = 0, progression = 0, low = 0, mid = 0,
+            bright = 0;
+      for (int k = 0; k < 8; k++) {
+        int pos = a + (2 * k + 1) * duration / 16;
+        const auto &c = chord(pos);
+        const auto &next =
+            chord(k == 7 ? a + duration / 16 : pos + duration / 8);
+        if (k < 4)
+          repeat += likeness(c, chord(pos + duration / 2)) * .25f;
+        change += (1 - likeness(c, next)) * .125f;
+        progression += resolve(c, next) * .125f;
+        auto &b = bands[size_t(jlimit(0, int(bands.size()) - 1, pos / 10))];
+        low += b.sub * .125f;
+        mid += b.mid * .125f;
+        bright += b.bright * .125f;
+      }
+      float shape = 0;
+      for (int k = 0; k < 4; k++)
+        shape += .25f * (1 - std::abs(m.dynamics[k] - m.dynamics[k + 4]) /
+                                 (m.dynamics[k] + m.dynamics[k + 4] + scale));
+      report.hook = (.7f * repeat + .3f * shape) *
+                    (.4f + .6f * Producer::unit(change * 4 + movement * .6f));
+      report.flow = .7f * progression + .3f * join;
+      report.low = 1 - Producer::unit(sqrtf(low) * 1.25f);
+      report.vocal = 1 - Producer::unit(.68f * mid + .32f * movement);
+      report.fit = Producer::fit(producer, 1 - Producer::unit(bright * 3),
+                                 Producer::minorColour(m.notes), movement,
+                                 report.hook, report.flow);
+      float bodyFit = Producer::unit(coverage / 27.f);
+      m.merit = Producer::unit(
+          .56f * m.merit + .44f * Producer::score(producer, report) * bodyFit -
+          .07f * split);
+    }
     return m;
   }
   Motif choose(int64 first, int64 room, int span, int index, int count,
